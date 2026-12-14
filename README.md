@@ -88,7 +88,7 @@ Cloudflare terms.
 
 **Does**
 - Serves OpenCode's anonymous free-tier models through an OpenAI-compatible API,
-  with **no key and no cost** — nine at the time of writing, listed in
+  with **no key and no cost** — twelve at the time of writing (2026-12), listed in
   [OpenCode CLI](#opencode-cli) below.
 - Reproduces the complete client fingerprint the free tier gates on — including
   the two most people miss: a tool named exactly `read`, and forced
@@ -121,7 +121,8 @@ Cloudflare terms.
 ## What it actually is
 
 The default stack is one engine process and one userspace WARP pool. The engine
-(`opencode2api` v1.4.5, pinned in `stack/generate-compose.py`) registers
+(`opencode2api` v1.5.2, pinned in `stack/generate-compose.py`; bumped from
+v1.4.5 on 2026-12-14 to track the 2026-12 free roster) registers
 Cloudflare WARP exits itself, keys them by egress block, and rotates on
 `429`/`403`. No privileged containers, no TUN, no external CONNECT proxies.
 
@@ -415,25 +416,28 @@ engine reads it only at startup; an edit with no restart is silently discarded.
 ```jsonc
 // ~/.config/opencode/opencode.jsonc
 {
-  "model": "opencode-unlimited-proxy/beam-free",
+  "$schema": "https://opencode.ai/config.json",
+  "model": "opencode-unlimited-proxy/deepseek-v4.1-flash-free",
   "provider": {
     "opencode-unlimited-proxy": {
-      "npm": "@ai-sdk/openai-compatible",
+      "package": "@opencode/ai/providers/openai-compatible",
       "name": "opencode-unlimited-proxy",
-      "options": {
+      "settings": {
         "baseURL": "http://127.0.0.1:8080/v1",
         "apiKey": "local-test-key"          // must match stack/config.json server_keys
       },
       "models": {
-        "beam-free": {},
         "big-pickle": {},
+        "muse-ember-1.1-free": {},
+        "tidepool-alpha-free": {},
+        "iceman-free": {},
         "deepseek-v4.1-flash-free": {},
-        "glm-5.3-flash-free": {},
-        "longcat-2.5-preview-free": {},
+        "flint-v1.1-free": {},
+        "hy4-flash-free": {},
         "mimo-v2.6-flash-free": {},
-        "minimax-m3.1-flash-free": {},
         "nemotron-3.5-lightning-free": {},
-        "nemotron-3.5-super-vl-free": {}
+        "nemotron-3.5-super-vl-free": {},
+        "subq-savant-1.4-free": {}
       }
     }
   }
@@ -444,13 +448,18 @@ engine reads it only at startup; an edit with no restart is silently discarded.
 live catalogue on every request, so `/v1/models` is always the authoritative answer.
 See [the model list moves](#the-model-list-moves).
 
-`beam-free` is the default above as a safe starting point: it is the first
-model in the live catalogue and answered every probe here. It does reason, so a
-tight `max_tokens` budget may go to thinking rather than the answer — raise
-`max_tokens` if the answer comes back empty, or pick a model whose reasoning
-you have measured yourself.
+`deepseek-v4.1-flash-free` is the default above as a safe starting point: it is
+chat-native on the 2026-12 roster and was the model the 2026-12-14 gate-probe
+run used. The snippet follows the 2.5.x documented provider format — `package`
++ `settings` — which replaced the `npm` + `options` form used in older revisions
+of this file. Reasoning models can spend a tight `max_tokens` budget on
+thinking rather than the answer — raise `max_tokens` if the answer comes back
+empty, or pick a model whose reasoning you have measured yourself. Note that
+`jev-1.13-free` is also free upstream but is a System One decision model, not
+chat, so it is deliberately left out of the picker.
 
-What I have actually measured, on the anonymous path only:
+What was actually measured, on the anonymous path only (2026-10 roster; the
+current roster is the snippet above):
 
 | | single turn | multi-turn |
 |---|---|---|
@@ -479,14 +488,14 @@ Add an OpenAI-compatible connection:
 | Model prefix | `oc2`, or anything you like |
 | API type | `chat` |
 
-Then reference a model as `<prefix>/<model>`, so `oc2/beam-free`. Measured end
-to end through 9router: HTTP 200, and `6*7 ?` came back `42`.
+Then reference a model as `<prefix>/<model>`, so `oc2/deepseek-v4.1-flash-free`.
+Measured end to end through 9router on the 2026-10 roster: HTTP 200, and
+`6*7 ?` came back `42`.
 
-`API type` is the field lists like this usually skip, and it is not cosmetic. All
-nine free models currently on the tier are chat-native, which is what `chat` is
-for. (The two `muse-spark-*-contributor-free` models that were `responses`-native
-upstream were retired off the tier on 2026-10-19, so the `responses` case no
-longer applies to the free catalogue today.)
+`API type` is the field lists like this usually skip, and it is not cosmetic. On
+the 2026-12 roster most free models are chat-native, which is what `chat` is
+for; `muse-ember-1.1-free` is `responses`-native and `jev-1.13-free` speaks
+System One, so the engine has to translate those two.
 
 Expect 9router to mark the connection `unavailable` from its own connectivity test.
 That was the state of a working node here: `testStatus: unavailable`, a 403 from
@@ -497,7 +506,7 @@ gates on. Check it with a real request rather than the test badge:
 ```bash
 curl -s http://127.0.0.1:3000/v1/chat/completions \
   -H "Authorization: Bearer <your-9router-key>" -H 'Content-Type: application/json' \
-  -d '{"model":"oc2/beam-free","messages":[{"role":"user","content":"23*17 ? Reply with just the number."}]}'
+  -d '{"model":"oc2/deepseek-v4.1-flash-free","messages":[{"role":"user","content":"23*17 ? Reply with just the number."}]}'
 ```
 
 ### OmniRoute
@@ -521,6 +530,15 @@ the same afternoon, with no announcement either way. On 2026-10-19
 marked `deprecated` upstream and dropped from the free catalogue, so they no
 longer resolve through this gateway; `minimax-m3.1-flash-free` took their place.
 If you still have one of them in a client config, switch the name.
+
+On 2026-12-14 the documented free table carried twelve models. Of the names in
+the 2026-10 tables of this file, `beam-free`, `ll-alpha-free`,
+`glm-5.3-flash-free`, `longcat-2.5-preview-free` and `minimax-m3.1-flash-free`
+had left the tier; `big-pickle`, `deepseek-v4.1-flash-free`,
+`mimo-v2.6-flash-free` and both `nemotron-3.5-*-free` models survived; the rest
+of the snippet above is new. Engine v1.5.2 notes that retired models may now
+answer `410` Gone, so handle that state in anything that calls the gateway
+directly.
 
 So treat `/v1/models` as the truth and any list here as a convenience:
 
@@ -649,7 +667,7 @@ failing after the configured retries.
 | `FreeTierError` (403) | Check the **message**, not just the type — at least four different causes share it. `can only be used from within OpenCode` is a gate and `./scripts/gate-probe.py` says which one. `not available in your country` is a region block that no header fixes. See [the gates doc](docs/free-tier-gates.md#not-a-gate-the-region-block). |
 | `warp` is `degraded` or `starting` in `/healthz` | WARP registration failed or is rate-limited. Check `docker logs ofu-engine` for `WARP` and `429`. Outbound UDP 2408 must be allowed. |
 | `FreeUsageLimitError` (429) | Not a gate. The egress block ran out of budget, reset daily at 00:00 UTC. Check `Retry-After`; on the default mode, `/healthz` shows the WARP pool and `docker logs ofu-engine` shows exits being retired and re-registered. Raise `warp.pool_size` or `retry.max_attempts`, set a routed IPv6 `/64`, or wait for the reset. See [the quota axis](docs/free-tier-gates.md#not-a-gate-the-quota-axis). |
-| `[400] … messages[N].reasoning` on multi-turn chats | Known conversion bug in the upstream engine on reasoning models. It was observed on `cat-jam-free`, which has since been retired off the tier, so the model that triggered it is gone but the class of model is not: `ll-alpha-free` and `beam-free` both reason today. I have not seen this 400 reproduce on them, so treat it as a watch item rather than a known outcome. Pick a non-reasoning model for multi-turn if you can (none currently on the free tier), or disable the reasoning field client-side. `space-bunny-free` was the previous recommendation but is now deprecated upstream. |
+| `[400] … messages[N].reasoning` on multi-turn chats | Known conversion bug in the upstream engine on reasoning models. It was observed on `cat-jam-free`, which has since been retired off the tier, so the model that triggered it is gone but the class of model is not: `ll-alpha-free` and `beam-free` both reasoned on the 2026-10 roster. I have not seen this 400 reproduce on them, so treat it as a watch item rather than a known outcome. Pick a non-reasoning model for multi-turn if you can (none currently on the free tier), or disable the reasoning field client-side. `space-bunny-free` was the previous recommendation but is now deprecated upstream. |
 | A reasoning model returns **HTTP 200 with empty content** | The budget went to reasoning, not the answer. This is not a gateway fault — the request succeeded. `big-pickle` spent 55 of 60 tokens on reasoning across 4 of 6 probes and returned nothing; at `max_tokens: 200` it was 0 of 4. `ll-alpha-free` on multi-turn returned 200 with empty content at `max_tokens: 120`, and the correct answer at 300. `beam-free` reasons as well. The reasoning tokens are not hidden: `/v1/messages` returns them as explicit `thinking` blocks and `/v1/responses` reports `incomplete_details`. Raise `max_tokens`, or pick a model with lower reasoning overhead. `space-bunny-free` (which reported `reasoning_tokens: 0`) is now deprecated upstream and no longer on the free tier. |
 | Node restarts in a loop, `bind: address already in use` | Something else holds 8080/8081. In the default mode the engine uses host networking, so free the ports or set `LISTEN_PORT` / `WEBUI_PORT` in `stack/.env`. In bridge mode, check the published host-loopback ports with `docker compose -f stack/docker-compose.bridge.yml ps`. |
 
