@@ -3,7 +3,8 @@
 
     ./scripts/gate-probe.py                     # probe from this host's own egress
     ./scripts/gate-probe.py --proxy http://127.0.0.1:18090
-    ./scripts/gate-probe.py --model mimo-v2.6-flash-free
+    ./scripts/gate-probe.py --model deepseek-v4.1-flash-free
+    ./scripts/gate-probe.py --endpoint https://opencode.ai/inference/openai/v1/chat/completions
 
 Why this exists
 ---------------
@@ -17,7 +18,7 @@ the positive results mean nothing. The run also fails if the baseline itself is
 refused, because then a 403 everywhere proves nothing either.
 
 Every probe sends a real request to the free tier and consumes a little of its
-per-address quota. Eight probes is a handful of requests.
+per-address quota. Nine probes is a handful of requests.
 
 This script needs no stack running. It talks to opencode.ai directly, so it is
 the check to run when you want to know whether upstream moved, independently of
@@ -36,6 +37,12 @@ import urllib.error
 import urllib.request
 
 UPSTREAM = "https://opencode.ai/zen/v1/chat/completions"
+# 2026-12-14: the documented chat path moved to /inference/openai/v1/chat/completions,
+# but zen/v1 still routes (verified: a retired model name answers 400 "Model is
+# unavailable", a live one reaches the quota counter), so it stays the default here.
+# Override at runtime without touching the file:
+#   ./scripts/gate-probe.py --endpoint https://opencode.ai/inference/openai/v1/chat/completions
+OFFICIAL_CHAT_ENDPOINT = "https://opencode.ai/inference/openai/v1/chat/completions"
 # What the real client sends. It works, but it is *not* the rule: measured
 # 2026-10-16, gate 3 requires only one tool named exactly `read`, and bash, glob
 # and grep are incidental to passing. Naming this CLIENT_TOOLS rather than
@@ -192,14 +199,23 @@ def build_probes(args) -> list[Probe]:
     ]
 
 def main() -> int:
+    global UPSTREAM
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--proxy", help="send through this HTTP proxy, e.g. http://127.0.0.1:18090")
-    ap.add_argument("--model", default="beam-free", help="free-tier model id")
-    ap.add_argument("--ua", default="opencode/1.19.0 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14",
-                    help="User-Agent to use for the baseline and every negative control")
+    ap.add_argument("--model", default="deepseek-v4.1-flash-free",
+                    help="free-tier model id (beam-free, the 2026-10 default, is retired upstream)")
+    ap.add_argument("--ua", default="opencode/2.5.1 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14",
+                    help="User-Agent for the baseline and every negative control "
+                         "(the 2026-10 floor was opencode/1.18.0; the current client is 2.5.x)")
+    ap.add_argument("--endpoint", default=None,
+                    help=f"override the upstream URL (default: {UPSTREAM}; "
+                         f"official chat path since 2026-12: {OFFICIAL_CHAT_ENDPOINT})")
     ap.add_argument("--timeout", type=int, default=120, help="per-request timeout in seconds")
     args = ap.parse_args()
+
+    if args.endpoint:
+        UPSTREAM = args.endpoint
 
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": args.proxy, "https": args.proxy} if args.proxy else {})

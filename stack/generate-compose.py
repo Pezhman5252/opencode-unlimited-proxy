@@ -38,7 +38,10 @@ STACK = pathlib.Path(__file__).resolve().parent
 # Pinned on purpose: upstream broke compatibility twice in one week
 # (v1.3.8 session layout, v1.4.0), and `latest` is a liability for a shared repo.
 # To upgrade: check https://github.com/jasonxu114514/opencode2api/releases
-ENGINE_IMAGE = "ghcr.io/jasonxu114514/opencode2api:v1.4.5"
+# 2026-12-14 (this fork): v1.4.5 -> v1.5.2 (2026-11-30), for the 2026-12 free
+# roster and the v1.5.x routing/alias/proxy work. If the engine rejects
+# config.json keys on first start, check its releases for renames.
+ENGINE_IMAGE = "ghcr.io/jasonxu114514/opencode2api:v1.5.2"
 ENGINE_KEY = "local-test-key"  # dev-only key, override in config.json for real use
 
 
@@ -176,7 +179,7 @@ def compose(n_nodes: int, base_port: int, node_rotation: int, engine_warp: bool 
     w("    pull_policy: never")
     w("    container_name: ofu-dedupe")
     w("    command:")
-    w("      - \"--interval=${DEDUPE_INTERVAL:-30}\"")
+    w('      - "--interval=${DEDUPE_INTERVAL:-30}"')
     w("    environment:")
     w(f"      - POOL_NODES={','.join(f'alztrk-warp-{n}' for n in ids)}")
     w("    volumes:")
@@ -186,7 +189,7 @@ def compose(n_nodes: int, base_port: int, node_rotation: int, engine_warp: bool 
     w("      alztrk-warp-a:")
     w("        condition: service_healthy")
     w("    healthcheck:")
-    w("      test: [\"CMD\", \"python3\", \"-c\", \"import sys; sys.exit(0 if 'dedupe' in open('/proc/1/cmdline').read() else 1)\"]")
+    w('      test: ["CMD", "python3", "-c", "import sys; sys.exit(0 if \'dedupe\' in open(\'/proc/1/cmdline\').read() else 1)"]')
     w("      interval: 30s")
     w("      timeout: 5s")
     w("      retries: 3")
