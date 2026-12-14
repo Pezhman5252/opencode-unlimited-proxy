@@ -25,6 +25,55 @@ Everything below is sourced from public, live-verified reports:
 
 ---
 
+## Status update — 2026-12-14 (this fork)
+
+A re-check of this document's claims against the tier as it stands in December
+2026, plus what this fork changed in response:
+
+- **The tier moved again.** The documented free table (opencode.ai/docs) now
+  carries **twelve** free models: eleven text models — `big-pickle`,
+  `muse-ember-1.1-free` (on the `responses` lane), `tidepool-alpha-free`,
+  `iceman-free`, `deepseek-v4.1-flash-free`, `flint-v1.1-free`,
+  `hy4-flash-free`, `mimo-v2.6-flash-free`, `nemotron-3.5-lightning-free`,
+  `nemotron-3.5-super-vl-free`, `subq-savant-1.4-free` (chat completions) —
+  plus `jev-1.13-free`, a System One decision model that is not chat at all.
+  None of the 2026-10 names this document's tables measured (`beam-free`,
+  `ll-alpha-free`, `glm-5.3-flash-free`, `minimax-m3.1-flash-free`,
+  `longcat-2.5-preview-free`) are on the tier any more, and the engine v1.5.2
+  release notes say retired models may now answer **`410`** instead of
+  disappearing quietly.
+- **The gates are now stated policy, not only reverse engineering.** The
+  official docs say: *"Free-tier chat models require OpenCode; use paid models
+  or Go from other clients."* The documented inference endpoints moved to an
+  `https://opencode.ai/inference/...` family (`/inference/openai/v1/chat/completions`
+  for the free chat models); both that path and the legacy `zen/v1/models`
+  catalogue endpoint answered live on 2026-12-14.
+- **The four gates were not re-proven in December.** The 2026-12-14 probe run
+  was stopped by the quota axis before it could reach a gate: the live model
+  resolved upstream to `429 FreeUsageLimitError` from an exhausted egress
+  block, and a retired name came back `400 Model is unavailable` — routing
+  alive, quota spent, and not a single `403 FreeTierError` observed. That is
+  expected (quota is checked before the gates), but it means the October
+  measurements above are still the newest gate evidence. Re-run
+  `scripts/gate-probe.py` from a fresh egress block right after the 00:00 UTC
+  reset (03:30 in Tehran, UTC+3:30, no DST): the run to aim for is a `200`
+  baseline, the `read alone` minimum-shape control passing, and every refusal
+  control refused.
+- **What this fork changed (2026-12-14):**
+  - engine pin `v1.4.5` → `v1.5.2` (2026-11-30) in `stack/generate-compose.py`,
+    with the compose files regenerated in sync — v1.5.x carries the current
+    roster knowledge, model aliases, stream resume and the retired-model `410`
+    states;
+  - `scripts/gate-probe.py` defaults refreshed: `--model deepseek-v4.1-flash-free`
+    (the October default `beam-free` is retired), `--ua opencode/2.5.1 …` (the
+    current client line; the 2026-10-18 floor measurement below was not
+    re-tested), and a new `--endpoint` flag so the documented `/inference/...`
+    chat path can be probed without touching the file;
+  - the OpenCode CLI provider snippet in the README now follows the 2.5.x
+    documented format (`package` + `settings`, not the older `npm` + `options`).
+
+---
+
 ## Gate 1 — User-Agent
 
 Upstream requires `User-Agent: opencode/<version>` with **version ≥ 1.18.0**
@@ -170,13 +219,14 @@ isolated mechanically rather than argued:
 ./scripts/gate-probe.py --proxy http://127.0.0.1:18090   # through one pool node
 ```
 
-It sends one baseline that must be accepted and five probes that each break
-exactly one gate and must be refused. It needs no stack running — it talks to
+It sends one baseline that must be accepted, one minimum-shape control (`read`
+alone) that must also be accepted, and seven probes that each break exactly one
+gate and must be refused. It needs no stack running — it talks to
 `opencode.ai` directly, which is the point: it tells you whether upstream moved,
 independently of anything this repository builds.
 
 The self-check is the part that matters. A 200 proves nothing unless the same
-harness can also produce a 403, so the run reports `8/8 probes matched their
+harness can also produce a 403, so the run reports `9/9 probes matched their
 expected status` and fails otherwise. A baseline that is itself refused is
 reported separately and exits `2`, because a run where everything is `403`
 demonstrates nothing — that is what an upstream change looks like, and it must
@@ -309,9 +359,11 @@ and ≈2026-10-13). When requests start failing with `403 FreeTierError`, or wit
 2. `./scripts/smoke.sh` — does the zero-tool shape still pass?
 3. `./scripts/gate-probe.py` — which gate moved? Independent of the stack, and
    it distinguishes "gate 3 changed" from "this host is being refused".
-4. Bump the engine: `stack/generate-compose.py` pins `v1.4.1`; check
+4. Bump the engine: `stack/generate-compose.py` pins the image via `ENGINE_IMAGE`
+   (`v1.5.2` in this fork, 2026-12-14); check
    [opencode2api releases](https://github.com/jasonxu114514/opencode2api/releases)
-   for a newer tag, edit `ENGINE_IMAGE`, then `docker compose up -d --build`
+   for a newer tag, edit `ENGINE_IMAGE`, re-run `python3 stack/generate-compose.py`,
+   then `docker compose up -d --build`
 5. Compare against the linked upstream issues — the bisection method in
    #4101 (hold everything constant, vary one field) is what found gates 3–4.
 
@@ -349,4 +401,3 @@ none of these steps will move it.
   this bundle's WARP pool works around today.
 - When either lands, this bundle remains useful for **quota headroom** (more
   egress buckets), not for compatibility.
-
