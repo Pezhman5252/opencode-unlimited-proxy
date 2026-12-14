@@ -451,12 +451,12 @@ See [the model list moves](#the-model-list-moves).
 `deepseek-v4.1-flash-free` is the default above as a safe starting point: it is
 chat-native on the 2026-12 roster and was the model the 2026-12-14 gate-probe
 run used. The snippet follows the 2.5.x documented provider format — `package`
-+ `settings` — which replaced the `npm` + `options` form used in older revisions
-of this file. Reasoning models can spend a tight `max_tokens` budget on
-thinking rather than the answer — raise `max_tokens` if the answer comes back
-empty, or pick a model whose reasoning you have measured yourself. Note that
-`jev-1.13-free` is also free upstream but is a System One decision model, not
-chat, so it is deliberately left out of the picker.
+with `settings` — which replaced the `npm` + `options` form used in older
+revisions of this file. Reasoning models can spend a tight `max_tokens` budget
+on thinking rather than the answer — raise `max_tokens` if the answer comes
+back empty, or pick a model whose reasoning you have measured yourself. Note
+that `jev-1.13-free` is also free upstream but is a System One decision model,
+not chat, so it is deliberately left out of the picker.
 
 What was actually measured, on the anonymous path only (2026-10 roster; the
 current roster is the snippet above):
