@@ -18,6 +18,8 @@ upstream API key configured anywhere in it. What the gateway removes is the
 refusal. What the WARP pool removes is the per-egress-block quota ceiling, which
 is a separate problem and a separate cause.
 
+> **فارسی:** [راهنمای گام‌به‌گام نصب، اجرا و اتصال به OpenCode (از صفر تا ۱۰۰)](docs/INSTALL-FA.md)
+
 ## Get it running
 
 > **Linux, tested path.** The default mode runs the engine in the host network
