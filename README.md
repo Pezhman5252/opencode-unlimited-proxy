@@ -427,7 +427,7 @@ engine reads it only at startup; an edit with no restart is silently discarded.
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "opencode-unlimited-proxy/deepseek-v4.1-flash-free",
-  "provider": {
+  "providers": {
     "opencode-unlimited-proxy": {
       "package": "@opencode/ai/providers/openai-compatible",
       "name": "opencode-unlimited-proxy",
@@ -458,9 +458,10 @@ See [the model list moves](#the-model-list-moves).
 
 `deepseek-v4.1-flash-free` is the default above as a safe starting point: it is
 chat-native on the 2026-12 roster and was the model the 2026-12-14 gate-probe
-run used. The snippet follows the 2.5.x documented provider format — `package`
-with `settings` — which replaced the `npm` + `options` form used in older
-revisions of this file. Reasoning models can spend a tight `max_tokens` budget
+run used. The snippet follows the 2.5.x documented provider format — the
+`providers` map with `package` + `settings` — which replaced the deprecated
+`provider` map and its `npm` + `options` form used in older revisions of this
+file. Reasoning models can spend a tight `max_tokens` budget
 on thinking rather than the answer — raise `max_tokens` if the answer comes
 back empty, or pick a model whose reasoning you have measured yourself. Note
 that `jev-1.13-free` is also free upstream but is a System One decision model,
@@ -680,6 +681,7 @@ failing after the configured retries.
 | `rename … device or resource busy` at startup | You bind-mounted the config path directly; it must be seeded by `config-init` instead. |
 | `SSL_ERROR_RX_RECORD_TOO_LONG` in the browser | You are on `https://` and/or `localhost`. Use `http://127.0.0.1:8081`. |
 | `ERR_EMPTY_RESPONSE` / "This page isn't working" at `http://127.0.0.1:8081` | A host-level transparent proxy (Proxifier, ProxyBridge, Clash TUN, ...) is also intercepting loopback and the upstream proxy cannot dial your `127.0.0.1`. Add a **Direct** rule for `localhost; 127.0.0.1; ::1` above the catch-all rule (in Proxifier, enable the existing `Localhost Bypass` rule if present) or stop the tool. To tell it apart from a dead stack, run `curl http://127.0.0.1:8081/` from WSL or a container: `200` means the panel is up and the interceptor is on the Windows side. |
+| OpenCode: `Unsupported package for <provider>/<model>: ` (empty package) | The 2.5.x provider block was pasted into the deprecated top-level `provider` map (which expects `npm` + `options`) instead of `providers` (`package` + `settings`). Move the entry under `"providers": { ... }`; see [Point your tools at it](#point-your-tools-at-it). |
 | `FreeTierError` (403) | Check the **message**, not just the type — at least four different causes share it. `can only be used from within OpenCode` is a gate and `./scripts/gate-probe.py` says which one. `not available in your country` is a region block that no header fixes. See [the gates doc](docs/free-tier-gates.md#not-a-gate-the-region-block). |
 | `warp` is `degraded` or `starting` in `/healthz` | WARP registration failed or is rate-limited. Check `docker logs ofu-engine` for `WARP` and `429`. Outbound UDP 2408 must be allowed. |
 | `FreeUsageLimitError` (429) | Not a gate. The egress block ran out of budget, reset daily at 00:00 UTC. Check `Retry-After`; on the default mode, `/healthz` shows the WARP pool and `docker logs ofu-engine` shows exits being retired and re-registered. Raise `warp.pool_size` or `retry.max_attempts`, set a routed IPv6 `/64`, or wait for the reset. See [the quota axis](docs/free-tier-gates.md#not-a-gate-the-quota-axis). |

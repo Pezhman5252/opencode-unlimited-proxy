@@ -104,7 +104,7 @@ curl -fsSL https://opencode.ai/install | bash
 opencode --version
 ```
 
-> **نکته:** نمونه کانفیگ این راهنما با فرمت provider نسخه `2.5.x` نوشته شده است. اگر نسخه قدیمی‌تری دارید، ابتدا OpenCode را به‌روزرسانی کنید.
+> **نکته:** نمونه کانفیگ این راهنما با فرمت `providers` در نسخه `2.5.x` نوشته شده است. اگر نسخه قدیمی‌تری دارید، ابتدا OpenCode را به‌روزرسانی کنید.
 
 > اگر از **OpenCode Desktop** استفاده می‌کنید، نیازی به نصب CLI نیست؛ همان فایل کانفیگ مشترک را ویرایش می‌کنید (بخش [اتصال OpenCode](#9-اتصال-opencode-به-درگاه)).
 
@@ -636,14 +636,14 @@ New-Item -ItemType Directory -Force "$HOME\.config\opencode"
 
 ### 9.3. نمونه کامل کانفیگ OpenCode (نسخه 2.5.x)
 
-فایل `~/.config/opencode/opencode.jsonc` را باز کنید و در صورت نبود، بسازید. اگر از قبل تنظیماتی دارید، فقط بلوک provider و مدل را با فایل خودتان ادغام کنید تا بقیه تنظیمات پاک نشود.
+فایل `~/.config/opencode/opencode.jsonc` را باز کنید و در صورت نبود، بسازید. اگر از قبل تنظیماتی دارید، فقط بلوک `providers` و مدل را با فایل خودتان ادغام کنید تا بقیه تنظیمات پاک نشود.
 
 ```jsonc
 // ~/.config/opencode/opencode.jsonc
 {
   "$schema": "https://opencode.ai/config.json",
   "model": "opencode-unlimited-proxy/deepseek-v4.1-flash-free",
-  "provider": {
+  "providers": {
     "opencode-unlimited-proxy": {
       "package": "@opencode/ai/providers/openai-compatible",
       "name": "opencode-unlimited-proxy",
@@ -672,7 +672,7 @@ New-Item -ItemType Directory -Force "$HOME\.config\opencode"
 
 - اگر برای درگاه API Key سفارشی ساخته‌اید، مقدار `"apiKey": "local-test-key"` را با همان کلید عوض کنید.
 - اگر پورت را عوض کرده‌اید، `baseURL` را هم به‌روز کنید (مثلاً `http://127.0.0.1:18080/v1`).
-- در OpenCode نسخه 2.5.x ساختار provider به‌صورت `package` + `settings` است؛ از ساختار قدیمی `npm` + `options` استفاده نکنید.
+- در OpenCode نسخه 2.5.x کلید بالادستی باید `providers` (جمع) باشد و ساختار هر provider به‌صورت `package` + `settings` است؛ از کلید قدیمی `provider` (مفرد) و فیلدهای `npm` + `options` استفاده نکنید. اگر این بلوک را داخل `provider` قدیمی بگذارید، خطای `Unsupported package for ...:` می‌گیرید.
 - `package` باید دقیقاً `@opencode/ai/providers/openai-compatible` باشد.
 - فهرست مدل‌ها در این نمونه یک **عکس لحظه‌ای** است، نه قرارداد دائمی. فهرست واقعی را همیشه از `/v1/models` بگیرید:
   ```bash
@@ -883,6 +883,7 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 | روی Windows/macOS حالت پیش‌فرض اجرا نمی‌شود | Docker Desktop از Host Network/TUN پشتیبانی نمی‌کند. از `stack/docker-compose.bridge.yml` استفاده کنید (سناریو B). |
 | `warp.status` برابر `degraded` یا `starting` است | ثبت WARP ناموفق یا محدودشده است. خروجی UDP 2408 و لاگ `docker logs ofu-engine` را بررسی کنید. |
 | خطای `403 FreeTierError` | فقط به `type` نگاه نکنید؛ **پیام** مهم است: `can only be used from within OpenCode` یعنی Gate درخواست (با `gate-probe.py` بررسی کنید)؛ `not available in your country` یعنی Region Block که هیچ هدری حلش نمی‌کند؛ `Upgrade Required` یعنی اثر انگشت کلاینت قدیمی شده؛ مشکل احراز هویت یعنی کلید. |
+| خطای OpenCode: `Unsupported package for <provider>/<model>:` | بلوک provider نسخه 2.5.x را داخل کلید قدیمی `provider` (مفرد) گذاشته‌اید که فقط `npm` + `options` را می‌شناسد. آن را زیر کلید `providers` (جمع) با `package` + `settings` منتقل کنید؛ بخش ۹.۳. |
 | خطای `429 FreeUsageLimitError` | سهمیه روزانه بلوک خروجی تمام شده است، نه خرابی درگاه. تا `00:00 UTC` صبر کنید، `warp.pool_size` یا `retry.max_attempts` را بالا ببرید، یا IPv6 `/64` مناسب تنظیم کنید. در Bridge با `direct` فقط یک بلوک دارید. |
 | پاسخ Reasoning با HTTP 200 ولی محتوای خالی | مدل بودجه را صرف استدلال کرده است. `max_tokens` را بالا ببرید (مثلاً 300 یا بیشتر) یا مدل غیر Reasoning انتخاب کنید. |
 | خطای `[400] ... messages[N].reasoning` در چندنوبتی | باگ شناخته‌شده تبدیل فیلد reasoning در مدل‌های Reasoning است. مدل غیر Reasoning انتخاب کنید یا فیلد reasoning را از سمت کلاینت غیرفعال کنید. |
@@ -978,7 +979,7 @@ docker image rm ghcr.io/jasonxu114514/opencode2api:v1.5.2
 
 ### حذف تنظیمات OpenCode
 
-اگر دیگر نمی‌خواهید OpenCode از این درگاه استفاده کند، بلوک `"opencode-unlimited-proxy"` را از `provider` و مقدار `"model"` مربوط به آن را از فایل `~/.config/opencode/opencode.jsonc` حذف کنید و OpenCode را ری‌استارت کنید.
+اگر دیگر نمی‌خواهید OpenCode از این درگاه استفاده کند، بلوک `"opencode-unlimited-proxy"` را از `providers` و مقدار `"model"` مربوط به آن را از فایل `~/.config/opencode/opencode.jsonc` حذف کنید و OpenCode را ری‌استارت کنید.
 
 فایل `stack/.env` را هم می‌توانید حذف کنید (این فایل شامل کلید و رمز شماست):
 
