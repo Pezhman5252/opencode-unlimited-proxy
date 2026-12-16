@@ -393,7 +393,7 @@ Two defaults are the upstream's and are meant to be changed before this is
 exposed anywhere:
 
 | Setting | Shipped value | Why it matters |
-|---|---|
+|---|---|---|
 | `server_keys` | `["local-test-key"]` | The only thing stopping unbilled traffic |
 | `webui.username` / `webui.password` | `admin` / `changeme-changeme` | The dashboard is the admin surface |
 
