@@ -18,7 +18,7 @@ the positive results mean nothing. The run also fails if the baseline itself is
 refused, because then a 403 everywhere proves nothing either.
 
 Every probe sends a real request to the free tier and consumes a little of its
-per-address quota. Nine probes is a handful of requests.
+per-egress-block quota. Nine probes is a handful of requests.
 
 This script needs no stack running. It talks to opencode.ai directly, so it is
 the check to run when you want to know whether upstream moved, independently of
@@ -71,7 +71,7 @@ REFUSALS = (
     ("shape", ("within opencode",),
      "request-shape gate -- this is the gate docs/free-tier-gates.md documents"),
     ("quota", ("freeusagelimiterror", "usage limit", "rate limit"),
-     "quota exhausted for this source address -- this is the quota axis, not a gate"),
+     "quota exhausted for this egress block -- this is the quota axis, not a gate"),
     ("auth", ("authentication", "unauthorized", "api key"),
      "credential problem, not the free tier"),
     ("version", ("upgrade required",),
@@ -86,14 +86,32 @@ def classify(status, raw) -> tuple[str, str, str]:
     `FreeTierError`, exactly like the geo and quota refusals.
     """
     text = (raw or "").strip()
+    message = ""
+    kind_hint = ""
+    parsed = None
     try:
         parsed = json.loads(text)
-        message = parsed.get("error", {}).get("message", "") or parsed.get("message", "")
-        kind_hint = parsed.get("error", {}).get("type", "")
     except ValueError:
-        # An SSE frame or a non-JSON error page; the message is still in there.
+        pass
+    if isinstance(parsed, dict):
+        error = parsed.get("error")
+        if isinstance(error, dict):
+            candidate = error.get("message")
+            if isinstance(candidate, str):
+                message = candidate
+            candidate = error.get("type")
+            if isinstance(candidate, str):
+                kind_hint = candidate
+        elif isinstance(error, str):
+            message = error
+        if not message:
+            candidate = parsed.get("message")
+            if isinstance(candidate, str):
+                message = candidate
+    else:
+        # Not JSON, an SSE frame, or valid JSON that is not an object. The
+        # raw text is still searched below; never assume `.get` exists.
         message = text
-        kind_hint = ""
     lowered = f"{kind_hint} {message} {text[:400]}".lower()
     for kind, needles, advice in REFUSALS:
         if any(needle in lowered for needle in needles):

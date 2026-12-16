@@ -22,6 +22,16 @@ services:
       - sh
       - -c
       - |
+        set -eu
+        fail() { echo "config-init: $*" >&2; exit 1; }
+        check_text() {
+          case "$$2" in
+            *[[:cntrl:]]*) fail "$$1 contains a control character" ;;
+          esac
+          if printf '%s' "$$2" | grep -qF -e '"' -e '\' -e '&' -e '|'; then
+            fail "$$1 contains a character config-init cannot substitute safely"
+          fi
+        }
         cp /seed.json /tmp/config.json
         # In bridge mode, bind inside the container to 0.0.0.0 so Docker port mapping reaches it
         sed -i 's/"127.0.0.1:8080"/"0.0.0.0:8080"/' /tmp/config.json
@@ -33,12 +43,15 @@ services:
         # mapping below publishes it and the two rebinds above expect it running.
         sed -i '/"warp": {/,/}/ s/"enabled": true/"enabled": false/' /tmp/config.json
         if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then
+          check_text OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"
           sed -i "s|\"local-test-key\"|\"$$OPENCODE2API_SERVER_KEYS\"|g" /tmp/config.json
         fi
         if [ -n "$$WEBUI_USERNAME" ]; then
+          check_text WEBUI_USERNAME "$$WEBUI_USERNAME"
           sed -i "s|\"username\": \"admin\"|\"username\": \"$$WEBUI_USERNAME\"|" /tmp/config.json
         fi
         if [ -n "$$WEBUI_PASSWORD" ]; then
+          check_text WEBUI_PASSWORD "$$WEBUI_PASSWORD"
           sed -i "s|\"password\": \"changeme-changeme\"|\"password\": \"$$WEBUI_PASSWORD\"|" /tmp/config.json
         fi
         install -o 1000 -g 1000 -m 0644 /tmp/config.json /vol/config.json
@@ -48,6 +61,7 @@ services:
     restart: "no"
 
   opencode-engine:
+    # Pinned in lockstep with ENGINE_IMAGE in stack/generate-compose.py.
     image: ghcr.io/jasonxu114514/opencode2api:v1.5.2
     container_name: ofu-engine-bridge
     ports:

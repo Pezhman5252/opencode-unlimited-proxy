@@ -88,8 +88,10 @@ Cloudflare terms.
 
 **Does**
 - Serves OpenCode's anonymous free-tier models through an OpenAI-compatible API,
-  with **no key and no cost** — eleven at the time of writing (2026-12-16), listed in
-  [OpenCode CLI](#opencode-cli) below.
+  with **no key and no cost** — eleven free models at the time of writing
+  (2026-12-16): ten chat models listed in
+  [OpenCode CLI](#opencode-cli) below, plus `jev-1.13-free`, a System One
+  decision model.
 - Reproduces the complete client fingerprint the free tier gates on — including
   the two most people miss: a tool named exactly `read`, and forced
   `stream: true`. See [`docs/free-tier-gates.md`](docs/free-tier-gates.md).
@@ -288,6 +290,7 @@ quiet deployment stays small. Raise it when several users share the gateway:
 false }` in `stack/config.json`, then:
 
 ```bash
+cd stack
 python3 generate-compose.py --nodes 6
 docker compose up -d --build
 ```
@@ -468,7 +471,7 @@ current roster is the snippet above):
 | `big-pickle` | yes | spends the budget on reasoning |
 | `beam-free` | yes | not tested; reasoning model, see Troubleshooting |
 
-The remaining eight are untested on multi-turn, so "default" here means a safe
+The remaining models are untested on multi-turn, so "default" here means a safe
 starting point and not a ranking. Nothing in this repository tells you which
 model is best, and if you find that out it would be worth writing up.
 
@@ -650,8 +653,9 @@ out, which is why it is no longer the default.
 - **Undo a legacy drain by hand** — normally unnecessary, since the arbiter
   revives a node once its address frees up:
   ```bash
-  docker exec ofu-dedupe rm /markers/b && docker logs -f ofu-proxy-b
-  docker exec ofu-dedupe cat /markers/b
+  docker exec ofu-dedupe cat /markers/b      # which address it held
+  docker exec ofu-dedupe rm /markers/b
+  docker logs -f ofu-proxy-b
   ```
   The marker says which address the node was holding, which is what the next
   pass compares against.
@@ -759,10 +763,10 @@ operators in this ecosystem draw the line there — one maintainer declined to h
 with an essentially identical problem on the grounds that it breaches Anomaly's
 terms. That is a reasonable position and you may hold it too.
 
-The egress pool is a second, separate question. Quota is *believed* to be
-bucketed per source address (see the quota axis section — inferred, not measured),
-which is why several addresses mean more headroom. If it is not, the pool adds
-nothing on that axis and you are left with the request-shape workaround alone.
+The egress pool is a second, separate question. Quota is metered per egress
+block (`/64` IPv6, `/32` IPv4 — measured, see the quota axis section), which is
+why distinct egress blocks mean more headroom. A pool sharing one block adds
+nothing on that axis and leaves you with the request-shape workaround alone.
 
 **Decide for yourself, at the scale you intend to run.** A local single-user
 gateway is a different proposition from a hosted service with many users, and the
@@ -816,13 +820,14 @@ NOTICE                       third-party attribution
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v   # 151 tests, no dependencies, no stack
+python3 -m unittest discover -s tests -v   # 185 tests, no dependencies, no stack
 ```
 
-The tests cover the pool generator, the de-duplicator's decision logic, and the
-shipped configuration — the three places where a silent mistake costs you a pool
-or exposes something you did not mean to. None of them need Docker, network, or
-a running stack.
+The tests cover the shipped configuration, the generator and its output sync,
+the bridge compose seeding, the de-duplicator and proxy-pool decision logic,
+gate classification, smoke-script threshold/fallback assertions, WARP entrypoint
+registration handling, and repository metadata. None of them need Docker,
+network, or a running stack.
 
 Contributions are welcome; [`CONTRIBUTING.md`](CONTRIBUTING.md) explains the
 conventions and, more importantly, how to tell a measured claim from an inferred
@@ -830,7 +835,7 @@ one. [`SECURITY.md`](SECURITY.md) covers the threat model, which is short: this
 is a local single-user gateway and both listeners bind loopback by default.
 
 CI runs the tests, byte-compiles every Python file, parses every JSON file,
-parses and shellchecks every shell script, validates the compose file, and
+parses and shellchecks every shell script, validates both compose files, and
 asserts that `docker-compose.yml` and the generated `config.json` still match
 what `generate-compose.py` generates. That last check is why the generated file
 is safe to commit: a hand edit fails CI instead of failing on your machine

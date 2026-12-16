@@ -5,9 +5,9 @@ Why this exists
 ---------------
 Cloudflare WARP draws egress addresses from a small per-region pool. Six
 containers rotating independently land on the same address most of the time,
-and the loss is not cosmetic: free-tier quota is bucketed per source address,
-so five nodes sharing one address are five nodes sharing one bucket. The
-nominal pool size overstates the real one.
+and the loss is not cosmetic: free-tier quota is metered per egress block
+(`/64` IPv6, `/32` IPv4), so five nodes sharing one block are five nodes sharing
+one bucket. The nominal pool size overstates the real one.
 
 Each pass this service:
 
@@ -165,11 +165,17 @@ def measure_ip(node: Node) -> str | None:
             continue
         if not body:
             continue
-        if body.startswith("{"):
+        if body.startswith(("{", "[")):
             try:
-                body = json.loads(body).get("ip", "")
+                parsed = json.loads(body)
             except ValueError:
                 continue
+            if not isinstance(parsed, dict):
+                continue
+            value = parsed.get("ip")
+            if not isinstance(value, str):
+                continue
+            body = value
         candidate = body.split()[0] if body.split() else ""
         if not candidate:
             continue
@@ -207,7 +213,12 @@ def poll_node(node: Node) -> bool:
 
 
 def poll_all(nodes: list[Node]) -> list[Node]:
-    """Measure every node concurrently; returns the ones that answered."""
+    """Measure every node concurrently; returns the ones that answered.
+
+    Every worker is joined without a timeout (each measurement already has a
+    socket timeout): returning early left non-daemon workers mutating nodes
+    after the pass had moved on and could keep an exiting process alive.
+    """
     reachable: list[Node] = []
     threads = [
         threading.Thread(
@@ -218,7 +229,7 @@ def poll_all(nodes: list[Node]) -> list[Node]:
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(timeout=DEFAULT_HTTP_TIMEOUT + 5)
+        thread.join()
     return reachable
 
 
@@ -303,13 +314,14 @@ def roll(node: Node, previous_ip: str | None) -> str:
     return "changed"
 
 
-def drain(node: Node, reason: str) -> None:
+def drain(node: Node, reason: str) -> bool:
     """Write the marker the node's CONNECT proxy watches.
 
     The address goes into the marker deliberately. Once the marker exists the
     node cannot be measured, so this is the only surviving record of what it was
     holding -- and therefore the only way to notice later that the address has
-    become free and the node should come back.
+    become free and the node should come back. Returns whether the marker was
+    actually written so callers do not count a failed drain.
     """
     try:
         with open(node.marker, "w", encoding="utf-8") as handle:
@@ -318,9 +330,10 @@ def drain(node: Node, reason: str) -> None:
                 handle.write(f"address={node.ip}\n")
     except OSError as exc:
         log.error("%s: could not write marker %s (%s)", node.name, node.marker, exc)
-        return
+        return False
     node.drained = True
     log.error("%s: DRAINED -- %s", node.name, reason)
+    return True
 
 
 def revive(node: Node) -> None:
@@ -332,8 +345,10 @@ def revive(node: Node) -> None:
         log.error("%s: could not clear marker %s (%s)", node.name, node.marker, exc)
         return
     node.drained = False
-    # Read the address before the marker goes away; afterwards the only record
-    # of what this node was holding has just been deleted.
+    # Keep the address after the marker goes away: afterwards it is the only
+    # record of what this node held, and a later pass needs it to compare.
+    if held:
+        node.ip = held
     log.info("%s: revived, back in the pool holding %s", node.name, held or "an unknown address")
 
 
@@ -357,6 +372,10 @@ def revive_if_free(nodes: list[Node]) -> None:
         if held and held not in used:
             log.info("%s: address %s is free again, reviving", node.name, held)
             revive(node)
+            if not node.drained:
+                # Reserve the address immediately so two drained nodes holding
+                # the same free address are not both revived in one pass.
+                used.add(held)
 
 
 def resolve_collisions(
@@ -390,7 +409,7 @@ def resolve_collisions(
         target = None
         for _ip, group in sorted(groups.items(), key=lambda kv: -len(kv[1])):
             candidates = [
-                n for n in group if hard[n.name] < max_rolls or soft[n.name] < max_retries
+                n for n in group if hard[n.name] < max_rolls
             ]
             if candidates:
                 candidates.sort(key=lambda n: (hard[n.name], soft[n.name]))
@@ -412,13 +431,14 @@ def resolve_collisions(
             continue
 
         outcome = roll(target, target.ip)
+        # Every roll() call consumes pass budget, including busy/unreachable
+        # outcomes; otherwise a persistently refusing node loops forever.
+        rolls += 1
         if outcome == "changed":
             hard[target.name] = 0
             soft[target.name] = 0
-            rolls += 1
         elif outcome == "same":
             hard[target.name] += 1
-            rolls += 1
         else:
             soft[target.name] += 1
             if soft[target.name] > max_retries:
@@ -445,8 +465,8 @@ def resolve_collisions(
                 log.warning("[dry-run] %s would be drained", node.name)
                 drained += 1
             else:
-                drain(node, f"no distinct address available; shares {ip}")
-                drained += 1
+                if drain(node, f"no distinct address available; shares {ip}"):
+                    drained += 1
     return rolls, drained
 
 
@@ -553,6 +573,7 @@ def main() -> int:
     )
 
     while True:
+        pass_failed = False
         try:
             result = one_pass(
                 nodes,
@@ -562,13 +583,16 @@ def main() -> int:
                 args.settle,
                 args.dry_run,
             )
-            if result and any(result):
+            if result is None:
+                pass_failed = True
+            elif any(result):
                 log.info("pass summary: %d rotations, %d drained", *result)
         except Exception:  # keep the loop alive; this service is optional
             log.exception("unexpected error during pass")
+            pass_failed = True
 
         if args.once:
-            return 0
+            return 1 if pass_failed else 0
         time.sleep(args.interval)
 
 

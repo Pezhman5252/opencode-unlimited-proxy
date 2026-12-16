@@ -7,12 +7,12 @@ works".
 ## Run the checks
 
 ```bash
-python3 -m unittest discover -s tests -v   # 151 tests, stdlib only, no Docker
+python3 -m unittest discover -s tests -v   # 185 tests, stdlib only, no Docker
 ./scripts/smoke.sh                         # needs the stack running
 ```
 
 CI runs the tests, byte-compiles every Python file, parses and shellchecks every
-shell script, validates the compose file, and asserts that `docker-compose.yml`
+shell script, validates both compose files, and asserts that `docker-compose.yml`
 still matches what `generate-compose.py` produces. Nothing needs installing —
 if a check would require a dependency, that is a bug in the check.
 
@@ -28,7 +28,7 @@ useful thing a contribution can do.
 | Strength | Means | Write it as |
 |---|---|---|
 | Measured | You ran it and have the output | "6/6 distinct, measured 2026-10-16" |
-| Inferred | Reasoned from observations, not isolated | "quota appears to be bucketed per source address" |
+| Inferred | Reasoned from observations, not isolated | "the reset boundary appears calendar-daily rather than rolling" |
 | Speculated | A guess | "I suspect the cooldown is the cause" |
 
 A claim that turns out to be weaker than stated is worth correcting in public,

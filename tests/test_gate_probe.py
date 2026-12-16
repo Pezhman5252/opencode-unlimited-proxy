@@ -97,6 +97,19 @@ class ClassifyRobustness(unittest.TestCase):
         kind, _, _ = gp.classify(502, "<html>502 Bad Gateway</html>")
         self.assertEqual(kind, "unknown")
 
+    def test_survives_non_object_json_and_odd_error_fields(self):
+        # Classify must report an unknown refusal, not raise AttributeError /
+        # TypeError on JSON shapes the upstream could return.
+        for payload in ("[]", "null", '"just a string"',
+                        '{"error": "plain text error"}',
+                        '{"error": {"message": 123}}',
+                        '{"error": {"type": 7, "message": ["nested"]}}'):
+            with self.subTest(payload=payload):
+                kind, message, advice = gp.classify(403, payload)
+                self.assertEqual(kind, "unknown")
+                self.assertTrue(advice)
+                self.assertIsInstance(message, str)
+
     def test_survives_a_truncated_body(self):
         # The probe reads only the first 220 bytes, so a long message arrives
         # cut off. Classification must depend on the part that survives, which

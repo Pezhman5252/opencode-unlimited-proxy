@@ -24,52 +24,6 @@ PERIODIC_ROTATION_INTERVAL = int(os.environ.get("WARP_ROTATION_INTERVAL", "300")
 INITIAL_RETRY_DELAY = int(os.environ.get("WARP_RETRY_DELAY", "3"))
 MAX_RETRIES = int(os.environ.get("WARP_MAX_RETRIES", "5"))
 AUTO_RECYCLE_THRESHOLD = int(os.environ.get("AUTO_RECYCLE_THRESHOLD", "50"))
-CUSTOM_OUTBOUND_PROXY = os.environ.get("CUSTOM_OUTBOUND_PROXY", "").strip()
-
-# Proxy Pool Configuration
-PROXY_LIST_FILE = os.environ.get("PROXY_LIST_FILE", "/app/data/proxies.txt")
-PROXY_LIST_ENV = os.environ.get("PROXY_LIST", "").strip()
-_proxy_pool: List[str] = []
-_proxy_index = 0
-_proxy_lock = threading.Lock()
-
-def load_proxy_list() -> None:
-    """Load proxy list from file and environment variable."""
-    global _proxy_pool, _proxy_index
-    proxies = []
-    
-    # Load from file
-    proxy_file = Path(PROXY_LIST_FILE)
-    if proxy_file.exists():
-        try:
-            with open(proxy_file, "r", encoding="utf-8") as f:
-                lines = [line.strip() for line in f if line.strip() and not line.startswith("#")]
-                proxies.extend(lines)
-        except Exception as e:
-            log.error(f"Error reading proxy list file {PROXY_LIST_FILE}: {e}")
-    
-    # Load from environment variable
-    if PROXY_LIST_ENV:
-        proxies.extend([p.strip() for p in PROXY_LIST_ENV.split(",") if p.strip()])
-    
-    # Deduplicate while preserving order
-    _proxy_pool = list(dict.fromkeys(proxies))
-    _proxy_index = 0
-    
-    if _proxy_pool:
-        log.info(f"Loaded {len(_proxy_pool)} proxies into rotation pool.")
-    else:
-        log.info("No proxies configured. WARP rotation will be the only IP rotation method.")
-
-def get_next_proxy() -> Optional[Dict[str, str]]:
-    """Get the next proxy from the pool in round-robin fashion."""
-    global _proxy_index
-    with _proxy_lock:
-        if not _proxy_pool:
-            return None
-        proxy_url = _proxy_pool[_proxy_index % len(_proxy_pool)]
-        _proxy_index += 1
-        return {"http": proxy_url, "https": proxy_url}
 
 class JSONFormatter(logging.Formatter):
     def format(self, record: logging.LogRecord) -> str:
@@ -145,34 +99,6 @@ def get_public_ip() -> Optional[str]:
     try:
         from curl_cffi import requests
         resp = requests.get("https://1.1.1.1/cdn-cgi/trace", impersonate="chrome124", timeout=5)
-        if resp.status_code == 200:
-            for line in resp.text.splitlines():
-                if line.startswith("ip="):
-                    return line.split("=", 1)[1].strip()
-    except Exception:
-        pass
-    return None
-
-
-def get_public_ip_via_proxy(proxy: Dict[str, str]) -> Optional[str]:
-    """Fetches current public IP using a specific proxy."""
-    try:
-        from curl_cffi import requests
-        resp = requests.get("https://api.ipify.org?format=json", impersonate="chrome124", timeout=10, proxies=proxy)
-        if resp.status_code == 200:
-            return resp.json().get("ip")
-    except Exception:
-        pass
-    try:
-        from curl_cffi import requests
-        resp = requests.get("https://ifconfig.me/ip", impersonate="chrome124", timeout=10, proxies=proxy)
-        if resp.status_code == 200:
-            return resp.text.strip()
-    except Exception:
-        pass
-    try:
-        from curl_cffi import requests
-        resp = requests.get("https://1.1.1.1/cdn-cgi/trace", impersonate="chrome124", timeout=10, proxies=proxy)
         if resp.status_code == 200:
             for line in resp.text.splitlines():
                 if line.startswith("ip="):
@@ -321,60 +247,25 @@ def rotate_warp(reason: str = "Triggered") -> bool:
                         log.error(f"Error during WARP rotation attempt {attempt}: {e}")
                         time.sleep(1)
             else:
-                log.warning("WARP CLI not available locally. Trying remote rotator service...")
+                log.error("Cloudflare WARP CLI ('%s') was not found; this node cannot rotate without it.", warp_bin)
+                return False
 
-            # Try remote rotator service as fallback
-            rotator_endpoints = ["http://warp-rotator:8001/rotate", "http://127.0.0.1:8001/rotate"]
-            for endpoint in rotator_endpoints:
-                try:
-                    req = Request(endpoint, data=b"", headers={"User-Agent": "opencode-rotator/1.0"}, method="POST")
-                    with urlopen(req, timeout=35) as resp:
-                        if resp.status == 200:
-                            res_data = json.loads(resp.read().decode("utf-8"))
-                            if res_data.get("status") == "success":
-                                _current_ip = res_data.get("verified_ip", _current_ip)
-                                log.info(f"Rotation via remote rotator service ({endpoint}) successful. Verified IP: {_current_ip}")
-                                return True
-                except Exception:
-                    pass
-
-            # Try proxy rotation as final fallback
-            log.warning("WARP and remote rotator unavailable. Attempting proxy rotation...")
-            proxy = get_next_proxy()
-            if proxy:
-                new_ip = get_public_ip_via_proxy(proxy)
-                if new_ip and new_ip != old_ip:
-                    _current_ip = new_ip
-                    rotation_count += 1
-                    loc = get_ip_location(new_ip)
-
-                    timestamp_str = time.strftime("%H:%M:%S", time.localtime())
-                    ip_history.append({
-                        "ip": new_ip,
-                        "country": loc.get("country", "Unknown"),
-                        "flag": loc.get("flag", "🌐"),
-                        "timestamp": timestamp_str,
-                        "reason": f"{reason} (via proxy)"
-                    })
-                    if len(ip_history) > 20:
-                        ip_history.pop(0)
-
-                    log.info(f"Proxy IP rotation successful! New Verified IP: {new_ip} {loc.get('flag')} ({loc.get('country')}) (Total Rotations: {rotation_count})")
-                    return True
-                else:
-                    log.warning("Proxy rotation failed to provide a different IP.")
-            else:
-                log.warning("No proxies available for rotation.")
-
-            log.error("All IP rotation methods failed (WARP, remote rotator, proxy).")
+            log.error("All WARP rotation attempts failed; the egress address did not change.")
             return False
 
 def trigger_container_recycle():
-    """Triggers self-destruction/recycle script if inside container."""
-    try:
-        subprocess.Popen(["python3", "manager.py"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-    except Exception as e:
-        log.error(f"Failed to trigger auto-recycle: {e}")
+    """Automatic container recycle is intentionally disabled.
+
+    The old path spawned `manager.py`, which ran `docker compose down -v`
+    and then `up -d --build`. Inside the unprivileged WARP container there is
+    no Docker socket or Compose project working directory, so the command
+    always failed; on a host with Docker access it would delete the stack's
+    volumes. Recreating the stack belongs to the operator on the host.
+    """
+    log.warning(
+        "Auto-recycle is disabled: restart the stack from the host with "
+        "`docker compose -f stack/docker-compose.yml up -d` if needed."
+    )
 
 def handle_rate_limit(attempt: int, initial_delay: int, max_retries: int) -> bool:
     delay = initial_delay * (2 ** (attempt - 1))
@@ -394,7 +285,7 @@ def health_check_loop(endpoint: str, interval: int, initial_delay: int, max_retr
             req = Request(
                 endpoint,
                 headers={
-                    "User-Agent": "opencode/1.19.0 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14",
+                    "User-Agent": "opencode/2.5.1 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14",
                     "Accept": "*/*",
                 },
                 method="HEAD",
@@ -458,20 +349,24 @@ def start_rotator_http_server():
         log.exception("Failed to start rotator HTTP listener on port 8001: %s", e)
 
 def _cleanup_warp():
+    """Disconnect on shutdown without deleting the registration.
+
+    Deleting the registration on every SIGTERM broke the entrypoint's
+    idempotency across restarts and forced a fresh Cloudflare registration
+    (and its rate-limited API call) each time the container stopped.
+    """
     warp_bin = get_warp_bin()
     if not shutil.which(warp_bin) and not os.path.exists(warp_bin):
         return
-    log.info("Disconnecting WARP and cleaning up...")
+    log.info("Disconnecting WARP...")
     try:
         subprocess.run([warp_bin, "--accept-tos", "disconnect"], capture_output=True, text=True, timeout=10, check=False)
-        subprocess.run([warp_bin, "--accept-tos", "registration", "delete"], capture_output=True, text=True, timeout=10, check=False)
     except Exception as e:
-        log.warning(f"Error during WARP cleanup: {e}")
-    log.info("WARP cleanup complete.")
+        log.warning(f"Error during WARP disconnect: {e}")
+    log.info("WARP disconnect complete.")
 
 def main() -> None:
     elevate()
-    load_proxy_list()
     global _current_ip
     _current_ip = get_public_ip()
     log.info(f"Starting IP Rotator Node... Initial Verified Public IP: {_current_ip}")

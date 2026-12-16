@@ -3,8 +3,11 @@
 
 import importlib.util
 import io
+import json
 import pathlib
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 import urllib.error
 from unittest import mock
 
@@ -114,6 +117,56 @@ class CheckProxyLogic(unittest.TestCase):
             ok, lat, note = pp.check_proxy("http://10.0.0.1:8080", timeout=1.0)
             self.assertFalse(ok)
             self.assertIn("Connection refused", note)
+
+
+class MainValidationAndConfigWrites(unittest.TestCase):
+    def test_type_only_free_usage_limit_error_is_quota(self):
+        fake_err = urllib.error.HTTPError(
+            url="https://opencode.ai/inference",
+            code=429,
+            msg="Too Many Requests",
+            hdrs={},
+            fp=io.BytesIO(b'{"error":{"type":"FreeUsageLimitError"}}'),
+        )
+        fake_opener = mock.MagicMock()
+        fake_opener.open.side_effect = fake_err
+        with mock.patch("urllib.request.build_opener", return_value=fake_opener):
+            ok, lat, note = pp.check_proxy("http://10.0.0.1:8080", timeout=1.0)
+            self.assertFalse(ok)
+            self.assertEqual(note, "429 QuotaExhausted")
+
+    def test_rejects_non_positive_concurrency_and_timeout(self):
+        for argv in (["proxy-pool.py", "--test", "http://10.0.0.1:8080", "--concurrency", "0"],
+                     ["proxy-pool.py", "--test", "http://10.0.0.1:8080", "--timeout", "0"]):
+            with self.subTest(argv=argv), \
+                 mock.patch.object(pp.sys, "argv", argv), \
+                 mock.patch.object(pp, "check_proxy", side_effect=AssertionError("ran check")):
+                self.assertEqual(pp.main(), 2)
+
+    def test_no_working_proxies_leaves_config_untouched(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            scripts = root / "scripts"
+            stack = root / "stack"
+            scripts.mkdir()
+            stack.mkdir()
+            cfg = stack / "config.json"
+            original = json.dumps({"warp": {"enabled": True}, "proxies": ["direct"]}, indent=2)
+            cfg.write_text(original, encoding="utf-8")
+            proxy_file = root / "proxies.txt"
+            proxy_file.write_text("http://10.0.0.1:8080\n", encoding="utf-8")
+            out_file = root / "working.txt"
+            fake_module = scripts / "proxy-pool.py"
+            with mock.patch.object(pp, "__file__", str(fake_module)), \
+                 mock.patch.object(pp, "check_proxy", return_value=(False, 0.1, "boom")), \
+                 mock.patch.object(pp.sys, "argv", [
+                     "proxy-pool.py", "--file", str(proxy_file),
+                     "--update-config", "--output", str(out_file),
+                 ]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                rc = pp.main()
+            self.assertEqual(rc, 1)
+            self.assertEqual(cfg.read_text(encoding="utf-8"), original)
+            self.assertEqual(out_file.read_text(encoding="utf-8"), "")
 
 
 if __name__ == "__main__":

@@ -1,7 +1,7 @@
 #!/bin/sh
 # CONNECT proxy supervisor with a drain gate.
 #
-# The dedupe arbiter (stack/dedupe.py) writes /markers/<NODE_ID> when this node
+# The dedupe arbiter (stack/dedupe/dedupe.py) writes /markers/<NODE_ID> when this node
 # cannot be given an egress address distinct from its peers. Draining means
 # withholding the proxy: the listening socket closes, so the engine's proxy
 # health check fails immediately and drops the node from the pool instead of
@@ -45,7 +45,14 @@ start_child
 
 while :; do
     sleep "$POLL"
-    if [ -f "$marker" ]; then
+    if [ -n "$child" ] && ! kill -0 "$child" 2>/dev/null; then
+        wait "$child" 2>/dev/null || true
+        child=""
+        if [ ! -f "$marker" ]; then
+            echo "gate: CONNECT proxy exited unexpectedly -- restarting"
+            start_child
+        fi
+    elif [ -f "$marker" ]; then
         if [ -n "$child" ]; then
             echo "gate: drained -- stopping CONNECT proxy"
             stop_child

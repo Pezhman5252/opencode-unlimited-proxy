@@ -20,6 +20,7 @@ import argparse
 import concurrent.futures
 import json
 import logging
+import math
 import os
 import pathlib
 import sys
@@ -69,7 +70,10 @@ def check_proxy(proxy_url: str, timeout: float = DEFAULT_TIMEOUT) -> tuple[bool,
             body = err.read(300).decode("utf-8", errors="replace").lower()
             if "not available in your country" in body:
                 return False, elapsed, "403 GeoBlocked"
-            if "free usage limit reached" in body:
+            if ("freeusagelimiterror" in body
+                    or "free usage limit reached" in body
+                    or "usage limit" in body
+                    or "rate limit" in body):
                 return False, elapsed, "429 QuotaExhausted"
             return True, elapsed, f"HTTP {err.code} (Reachable)"
         return False, elapsed, f"HTTP {err.code}"
@@ -124,6 +128,13 @@ def main() -> int:
     parser.add_argument("--concurrency", "-c", type=int, default=10, help="Concurrent test threads.")
     args = parser.parse_args()
 
+    if args.concurrency < 1:
+        print("Error: --concurrency must be at least 1.", file=sys.stderr)
+        return 2
+    if not math.isfinite(args.timeout) or args.timeout <= 0:
+        print("Error: --timeout must be a positive number of seconds.", file=sys.stderr)
+        return 2
+
     if args.test:
         ok, lat, note = check_proxy(args.test, timeout=args.timeout)
         print(f"Proxy:   {args.test}")
@@ -158,17 +169,23 @@ def main() -> int:
     if args.output:
         out_path = pathlib.Path(args.output)
         out_path.parent.mkdir(parents=True, exist_ok=True)
-        out_path.write_text("\n".join(working) + "\n", encoding="utf-8")
+        out_path.write_text(("\n".join(working) + "\n") if working else "", encoding="utf-8")
         print(f"Saved working proxies to {args.output}")
 
     if args.update_config:
+        if not working:
+            print(
+                "Error: no working proxies; stack/config.json left unchanged.",
+                file=sys.stderr,
+            )
+            return 1
         cfg_path = pathlib.Path(__file__).resolve().parent.parent / "stack" / "config.json"
         if not cfg_path.exists():
             print(f"Error: {cfg_path} not found.", file=sys.stderr)
             return 1
         cfg = json.loads(cfg_path.read_text(encoding="utf-8"))
         cfg.setdefault("warp", {})["enabled"] = False
-        cfg["proxies"] = working if working else ["direct"]
+        cfg["proxies"] = working
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
         print(f"Updated {cfg_path}: warp.enabled=false, proxies={cfg['proxies']}")
 

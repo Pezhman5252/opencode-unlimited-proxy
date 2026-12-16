@@ -22,32 +22,63 @@ services:
       - sh
       - -c
       - |
+        set -eu
+        fail() { echo "config-init: $*" >&2; exit 1; }
+        check_text() {
+          case "$$2" in
+            *[[:cntrl:]]*) fail "$$1 contains a control character" ;;
+          esac
+          if printf '%s' "$$2" | grep -qF -e '"' -e '\' -e '&' -e '|'; then
+            fail "$$1 contains a character config-init cannot substitute safely"
+          fi
+        }
+        check_port() {
+          case "$$2" in
+            ''|*[!0-9]*|??????*) fail "$$1 must be a port number (1-65535)" ;;
+          esac
+          if [ "$$2" -lt 1 ] || [ "$$2" -gt 65535 ]; then fail "$$1 must be between 1 and 65535"; fi
+        }
+        check_pool_size() {
+          case "$$1" in
+            ''|*[!0-9]*|???*) fail "WARP_POOL_SIZE must be an integer between 1 and 32" ;;
+          esac
+          if [ "$$1" -lt 1 ] || [ "$$1" -gt 32 ]; then fail "WARP_POOL_SIZE must be between 1 and 32"; fi
+        }
         if [ "$$WARP_ACCEPT_TOS" != "1" ]; then
           echo 'Cloudflare WARP terms were not accepted.' >&2
           echo 'Read https://www.cloudflare.com/application/terms/ and set WARP_ACCEPT_TOS=1 in stack/.env.' >&2
           exit 1
         fi
         if [ -n "$$WARP_SOURCE_IPV6" ]; then
+          case "$$WARP_SOURCE_IPV6" in
+            *[!0-9A-Fa-f:/]*) fail "WARP_SOURCE_IPV6 must be an IPv6 prefix such as 2001:db8::/64" ;;
+          esac
           sed "s|\"source_ipv6\": \"\"|\"source_ipv6\": \"$$WARP_SOURCE_IPV6\"|" /seed.json > /tmp/config.json
         else
           cp /seed.json /tmp/config.json
         fi
         if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then
+          check_text OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"
           sed -i "s|\"local-test-key\"|\"$$OPENCODE2API_SERVER_KEYS\"|g" /tmp/config.json
         fi
         if [ -n "$$WEBUI_USERNAME" ]; then
+          check_text WEBUI_USERNAME "$$WEBUI_USERNAME"
           sed -i "s|\"username\": \"admin\"|\"username\": \"$$WEBUI_USERNAME\"|" /tmp/config.json
         fi
         if [ -n "$$WEBUI_PASSWORD" ]; then
+          check_text WEBUI_PASSWORD "$$WEBUI_PASSWORD"
           sed -i "s|\"password\": \"changeme-changeme\"|\"password\": \"$$WEBUI_PASSWORD\"|" /tmp/config.json
         fi
         if [ -n "$$LISTEN_PORT" ]; then
+          check_port LISTEN_PORT "$$LISTEN_PORT"
           sed -i "s|\"127.0.0.1:8080\"|\"127.0.0.1:$$LISTEN_PORT\"|" /tmp/config.json
         fi
         if [ -n "$$WEBUI_PORT" ]; then
+          check_port WEBUI_PORT "$$WEBUI_PORT"
           sed -i "s|\"127.0.0.1:8081\"|\"127.0.0.1:$$WEBUI_PORT\"|" /tmp/config.json
         fi
         if [ -n "$$WARP_POOL_SIZE" ]; then
+          check_pool_size "$$WARP_POOL_SIZE"
           sed -i "s|\"pool_size\": 4|\"pool_size\": $$WARP_POOL_SIZE|" /tmp/config.json
         fi
         install -o 1000 -g 1000 -m 0644 /tmp/config.json /vol/config.json

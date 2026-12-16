@@ -27,19 +27,21 @@ WARP terms of service were not accepted.
 This image runs the Cloudflare WARP client, which is governed by the Cloudflare
 Application Terms of Service: https://www.cloudflare.com/application/terms/
 
-If you have read and accept those terms, opt in explicitly:
+If you have read and accept those terms, set WARP_ACCEPT_TOS=1 in stack/.env
+(or run ./scripts/setup.sh --accept-tos), then start the stack from the
+repository root:
 
-    echo 'WARP_ACCEPT_TOS=1' > .env      # next to docker-compose.yml
-    docker compose up -d
+    docker compose -f stack/docker-compose.yml up -d
 
 Note that Cloudflare states the WARP client "is not designed to hide your
 identity" from the sites you reach. Using it to appear as several different
 users is outside that intent, and Cloudflare may terminate accounts without
 notice for violations.
 
-Using a different egress source? You do not need this image: point the
-"proxies" array in config.json at your own HTTP/SOCKS proxies and drop the
-alztrk-warp-* services from the compose file.
+Using a different egress source? You do not need the WARP nodes: set
+"warp": {"enabled": false} in stack/config.json, configure your own HTTP/HTTPS
+endpoints in "proxies", regenerate with `python3 stack/generate-compose.py`,
+and start only the config-init and opencode-engine services.
 MSG
   exit 1
 fi

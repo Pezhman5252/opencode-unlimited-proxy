@@ -8,10 +8,14 @@ build context for two helper images.
 ## Third-party components
 
 ### Cloudflare WARP rotator — `stack/warp/`
-Files: `rotator.py`, `manager.py`, `LICENSE` — **copied verbatim** from
-[`alztrk/opencode-ip-rotator`](https://github.com/alztrk/opencode-ip-rotator)
-(`Dockerfile.warp`). Licensed under the MIT License, Copyright (c) 2026 alztrk.
-The original license text is preserved in `stack/warp/LICENSE`.
+Files: `rotator.py`, `manager.py`, `LICENSE` — `LICENSE` is **copied verbatim**
+from [`alztrk/opencode-ip-rotator`](https://github.com/alztrk/opencode-ip-rotator)
+(`Dockerfile.warp`). `rotator.py` and `manager.py` are **derived from and
+modified for this repository** (self-deadlock removal, honest failure when
+rotation cannot move the egress, non-destructive shutdown, and disabling the
+destructive auto-recycle path). All remain under the MIT License, Copyright
+(c) 2026 alztrk. The original license text is preserved in
+`stack/warp/LICENSE`.
 
 `rotator.py` registers a Cloudflare WARP tunnel inside the container, runs it in
 its own network namespace, and re-establishes the tunnel on the

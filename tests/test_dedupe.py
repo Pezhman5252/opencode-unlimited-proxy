@@ -244,6 +244,18 @@ class ReviveIfFree(unittest.TestCase):
         dedupe.revive_if_free([live, mystery])
         self.assertTrue(mystery.drained)
 
+    def test_revives_only_one_node_per_shared_free_address(self):
+        # Both drained nodes recorded the same address. The first revive owns
+        # it now; the second must stay drained rather than revive onto it too.
+        live = node("alztrk-warp-a", self.dir, ip="1.1.1.1")
+        first = self.drained("alztrk-warp-b", "2.2.2.2")
+        second = self.drained("alztrk-warp-c", "2.2.2.2")
+        dedupe.revive_if_free([live, first, second])
+        self.assertFalse(first.drained)
+        self.assertEqual(first.ip, "2.2.2.2")
+        self.assertTrue(second.drained)
+        self.assertTrue(pathlib.Path(second.marker).exists())
+
 
 class MeasureIp(unittest.TestCase):
     """Whatever is measured here decides the pool's arithmetic, so parsing is
@@ -279,6 +291,16 @@ class MeasureIp(unittest.TestCase):
 
     def test_ignores_malformed_json(self):
         self.assertIsNone(self.measure_with({dedupe.IP_URLS[0]: "{not json"}))
+
+    def test_ignores_non_object_json_and_non_string_ip(self):
+        # A list, null, or {"ip": 123} must be skipped like malformed JSON,
+        # not raise AttributeError/TypeError and kill the pass.
+        for payload in ('["1.2.3.4"]', 'null', '{"ip": 123}', '{"ip": null}'):
+            with self.subTest(payload=payload):
+                self.assertIsNone(self.measure_with({
+                    dedupe.IP_URLS[0]: payload,
+                    dedupe.IP_URLS[1]: payload,
+                }))
 
     def test_ignores_an_empty_body(self):
         self.assertIsNone(self.measure_with({dedupe.IP_URLS[0]: "", dedupe.IP_URLS[1]: ""}))
@@ -374,6 +396,38 @@ class ResolveCollisionsDryRun(unittest.TestCase):
         self.assertIn("would be drained", out.getvalue())
 
 
+class ResolveCollisionsFailureModes(unittest.TestCase):
+    """Budget exhaustion and failed drains must terminate and be counted honestly."""
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.dir = self.tmp.name
+        self.addCleanup(self.tmp.cleanup)
+
+    def test_persistent_soft_failures_do_not_loop_forever(self):
+        nodes = [node("alztrk-warp-a", self.dir, ip="1.1.1.1"),
+                 node("alztrk-warp-b", self.dir, ip="1.1.1.1")]
+        with mock.patch.object(dedupe, "roll", return_value="unreachable") as rolled, \
+             LogCapture():
+            rolls, drained = dedupe.resolve_collisions(
+                nodes, max_rolls=2, max_retries=3, max_rotations=100, settle=0, dry_run=False)
+        self.assertLessEqual(rolls, 16)
+        self.assertEqual(rolled.call_count, rolls)
+        self.assertEqual(drained, 1)
+
+    def test_a_failed_drain_is_not_counted(self):
+        nodes = [node("alztrk-warp-a", self.dir, ip="1.1.1.1"),
+                 node("alztrk-warp-b", self.dir, ip="1.1.1.1")]
+        # A directory at the marker path makes open(..., "w") fail with OSError.
+        pathlib.Path(nodes[1].marker).mkdir()
+        with LogCapture():
+            rolls, drained = dedupe.resolve_collisions(
+                nodes, max_rolls=0, max_retries=0, max_rotations=0, settle=0, dry_run=False)
+        self.assertEqual(rolls, 0)
+        self.assertEqual(drained, 0)
+        self.assertFalse(nodes[1].drained)
+
+
 class WaitForGap(unittest.TestCase):
     """Rotations are globally metered: Cloudflare answers 429 above a rate."""
 
@@ -406,6 +460,28 @@ class MainArgumentHandling(unittest.TestCase):
             parser_cls.return_value.parse_args.return_value = argv
             with redirect_stdout(io.StringIO()):
                 self.assertEqual(dedupe.main(), 2)
+
+    def test_once_exits_nonzero_when_no_node_answered(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(dedupe.argparse, "ArgumentParser") as parser_cls, \
+                 mock.patch.object(dedupe, "one_pass", return_value=None), \
+                 LogCapture():
+                argv = mock.Mock(nodes="alztrk-warp-a", dry_run=False, once=True,
+                                 interval=1, markers=tmp, max_rolls=1, max_retries=1,
+                                 max_rotations_per_pass=1, min_rotate_gap=0, settle=0)
+                parser_cls.return_value.parse_args.return_value = argv
+                self.assertEqual(dedupe.main(), 1)
+
+    def test_once_exits_nonzero_on_swallowed_exception(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(dedupe.argparse, "ArgumentParser") as parser_cls, \
+                 mock.patch.object(dedupe, "one_pass", side_effect=RuntimeError("boom")), \
+                 LogCapture():
+                argv = mock.Mock(nodes="alztrk-warp-a", dry_run=False, once=True,
+                                 interval=1, markers=tmp, max_rolls=1, max_retries=1,
+                                 max_rotations_per_pass=1, min_rotate_gap=0, settle=0)
+                parser_cls.return_value.parse_args.return_value = argv
+                self.assertEqual(dedupe.main(), 1)
 
 
 class OnePassRevivalReachesDrainedNodes(unittest.TestCase):

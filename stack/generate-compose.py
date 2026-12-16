@@ -20,7 +20,7 @@ Two modes, selected by `warp.enabled` in stack/config.json:
             alztrk-warp-<id>  Cloudflare WARP tunnel in its own network namespace
             tinyproxy-<id>    CONNECT proxy sharing that namespace, published on the host
         Plus one ofu-dedupe service that keeps the egress addresses distinct; see
-        stack/dedupe.py for why that is not automatic.
+        stack/dedupe/dedupe.py for why that is not automatic.
 
 After regenerating:  docker compose -f stack/docker-compose.yml up -d --build
 """
@@ -42,12 +42,39 @@ STACK = pathlib.Path(__file__).resolve().parent
 # roster and the v1.5.x routing/alias/proxy work. If the engine rejects
 # config.json keys on first start, check its releases for renames.
 ENGINE_IMAGE = "ghcr.io/jasonxu114514/opencode2api:v1.5.2"
-ENGINE_KEY = "local-test-key"  # dev-only key, override in config.json for real use
 
 
 def engine_warp_enabled(cfg: dict) -> bool:
     """True when the engine owns the WARP pool instead of the external nodes."""
     return bool(cfg.get("warp", {}).get("enabled", False))
+
+
+def _config_init_guards(w) -> None:
+    """Reject env values that would corrupt JSON or inject sed syntax."""
+    guards = r'''        set -eu
+        fail() { echo "config-init: $*" >&2; exit 1; }
+        check_text() {
+          case "$$2" in
+            *[[:cntrl:]]*) fail "$$1 contains a control character" ;;
+          esac
+          if printf '%s' "$$2" | grep -qF -e '"' -e '\' -e '&' -e '|'; then
+            fail "$$1 contains a character config-init cannot substitute safely"
+          fi
+        }
+        check_port() {
+          case "$$2" in
+            ''|*[!0-9]*|??????*) fail "$$1 must be a port number (1-65535)" ;;
+          esac
+          if [ "$$2" -lt 1 ] || [ "$$2" -gt 65535 ]; then fail "$$1 must be between 1 and 65535"; fi
+        }
+        check_pool_size() {
+          case "$$1" in
+            ''|*[!0-9]*|???*) fail "WARP_POOL_SIZE must be an integer between 1 and 32" ;;
+          esac
+          if [ "$$1" -lt 1 ] || [ "$$1" -gt 32 ]; then fail "WARP_POOL_SIZE must be between 1 and 32"; fi
+        }'''
+    for line in guards.splitlines():
+        w(line)
 
 
 def compose(n_nodes: int, base_port: int, node_rotation: int, engine_warp: bool = False) -> str:
@@ -111,20 +138,26 @@ def compose(n_nodes: int, base_port: int, node_rotation: int, engine_warp: bool 
     w("      - sh")
     w("      - -c")
     w("      - |")
+    _config_init_guards(w)
     w("        cp /seed.json /tmp/config.json")
     w('        if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then')
+    w('          check_text OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"')
     w('          sed -i "s|\\"local-test-key\\"|\\"$$OPENCODE2API_SERVER_KEYS\\"|g" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WEBUI_USERNAME" ]; then')
+    w('          check_text WEBUI_USERNAME "$$WEBUI_USERNAME"')
     w('          sed -i "s|\\"username\\": \\"admin\\"|\\"username\\": \\"$$WEBUI_USERNAME\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WEBUI_PASSWORD" ]; then')
+    w('          check_text WEBUI_PASSWORD "$$WEBUI_PASSWORD"')
     w('          sed -i "s|\\"password\\": \\"changeme-changeme\\"|\\"password\\": \\"$$WEBUI_PASSWORD\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$LISTEN_PORT" ]; then')
+    w('          check_port LISTEN_PORT "$$LISTEN_PORT"')
     w('          sed -i "s|\\"127.0.0.1:8080\\"|\\"127.0.0.1:$$LISTEN_PORT\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WEBUI_PORT" ]; then')
+    w('          check_port WEBUI_PORT "$$WEBUI_PORT"')
     w('          sed -i "s|\\"127.0.0.1:8081\\"|\\"127.0.0.1:$$WEBUI_PORT\\"|" /tmp/config.json')
     w("        fi")
     w("        install -o 1000 -g 1000 -m 0644 /tmp/config.json /vol/config.json")
@@ -254,32 +287,42 @@ def compose_engine_warp() -> str:
     w("      - sh")
     w("      - -c")
     w("      - |")
+    _config_init_guards(w)
     w('        if [ "$$WARP_ACCEPT_TOS" != "1" ]; then')
     w("          echo 'Cloudflare WARP terms were not accepted.' >&2")
     w("          echo 'Read https://www.cloudflare.com/application/terms/ and set WARP_ACCEPT_TOS=1 in stack/.env.' >&2")
     w("          exit 1")
     w("        fi")
     w('        if [ -n "$$WARP_SOURCE_IPV6" ]; then')
+    w("          case \"$$WARP_SOURCE_IPV6\" in")
+    w("            *[!0-9A-Fa-f:/]*) fail \"WARP_SOURCE_IPV6 must be an IPv6 prefix such as 2001:db8::/64\" ;;")
+    w("          esac")
     w('          sed "s|\\"source_ipv6\\": \\"\\"|\\"source_ipv6\\": \\"$$WARP_SOURCE_IPV6\\"|" /seed.json > /tmp/config.json')
     w("        else")
     w("          cp /seed.json /tmp/config.json")
     w("        fi")
     w('        if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then')
+    w('          check_text OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"')
     w('          sed -i "s|\\"local-test-key\\"|\\"$$OPENCODE2API_SERVER_KEYS\\"|g" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WEBUI_USERNAME" ]; then')
+    w('          check_text WEBUI_USERNAME "$$WEBUI_USERNAME"')
     w('          sed -i "s|\\"username\\": \\"admin\\"|\\"username\\": \\"$$WEBUI_USERNAME\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WEBUI_PASSWORD" ]; then')
+    w('          check_text WEBUI_PASSWORD "$$WEBUI_PASSWORD"')
     w('          sed -i "s|\\"password\\": \\"changeme-changeme\\"|\\"password\\": \\"$$WEBUI_PASSWORD\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$LISTEN_PORT" ]; then')
+    w('          check_port LISTEN_PORT "$$LISTEN_PORT"')
     w('          sed -i "s|\\"127.0.0.1:8080\\"|\\"127.0.0.1:$$LISTEN_PORT\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WEBUI_PORT" ]; then')
+    w('          check_port WEBUI_PORT "$$WEBUI_PORT"')
     w('          sed -i "s|\\"127.0.0.1:8081\\"|\\"127.0.0.1:$$WEBUI_PORT\\"|" /tmp/config.json')
     w("        fi")
     w('        if [ -n "$$WARP_POOL_SIZE" ]; then')
+    w('          check_pool_size "$$WARP_POOL_SIZE"')
     w('          sed -i "s|\\"pool_size\\": 4|\\"pool_size\\": $$WARP_POOL_SIZE|" /tmp/config.json')
     w("        fi")
     w("        install -o 1000 -g 1000 -m 0644 /tmp/config.json /vol/config.json")
@@ -308,23 +351,33 @@ def proxies(base_port: int, n_nodes: int) -> list[str]:
     return [f"http://127.0.0.1:{base_port + n}" for n in range(n_nodes)]
 
 
-def resolve_base_port(explicit: int | None, current: list[str]) -> int:
+def resolve_base_port(explicit: int | None, current: list[str], n_nodes: int | None = None) -> int:
     """The port the first proxy node listens on.
 
     An explicit --base-port always wins, including when config.json has no
     proxies yet. (The previous single-expression version read as
     `explicit or parsed if current else 18090`, because the conditional binds
     looser than `or` -- which silently dropped --base-port on a pool-less
-    config instead of honouring it.)
+    config instead of honouring it.) Overflow uses the node count being
+    generated (``--nodes``), not the old pool size. Non-loopback entries such
+    as ``direct`` are ignored when inferring the previous base port.
     """
+    node_count = n_nodes if n_nodes is not None else resolve_node_count(None, current)
     if explicit is not None:
         if explicit < 1 or explicit > 65535:
             raise ValueError(f"--base-port must be between 1 and 65535, got {explicit}")
-        if explicit + resolve_node_count(None, current) - 1 > 65535:
+        if explicit + node_count - 1 > 65535:
             raise ValueError(f"--base-port {explicit} overflows the port range for this pool size")
         return explicit
-    if current:
-        return int(current[0].rsplit(":", 1)[1])
+    for entry in current:
+        if not isinstance(entry, str) or "://" not in entry:
+            continue
+        hostport = entry.split("://", 1)[1].split("/", 1)[0]
+        if ":" not in hostport:
+            continue
+        host, port = hostport.rsplit(":", 1)
+        if host in ("127.0.0.1", "localhost", "[::1]") and port.isdigit():
+            return int(port)
     return 18090
 
 
@@ -376,8 +429,8 @@ def main() -> None:
         print('config.json proxies: ["direct"]')
         return
 
-    base_port = resolve_base_port(args.base_port, current)
     n_nodes = resolve_node_count(args.nodes, current)
+    base_port = resolve_base_port(args.base_port, current, n_nodes=n_nodes)
 
     compose_path = STACK / "docker-compose.yml"
     compose_path.write_text(compose(n_nodes, base_port, args.node_rotation))

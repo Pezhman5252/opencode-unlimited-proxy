@@ -16,6 +16,7 @@ that ships is the thing under test, not a paraphrase of it.
 Run: python3 -m unittest discover -s tests -v
 """
 
+import importlib.util
 import json
 import pathlib
 import re
@@ -28,6 +29,12 @@ REPO = pathlib.Path(__file__).resolve().parent.parent
 BRIDGE = REPO / "stack" / "docker-compose.bridge.yml"
 CONFIG = REPO / "stack" / "config.json"
 
+_gen_spec = importlib.util.spec_from_file_location(
+    "generate_compose_for_bridge_test", REPO / "stack" / "generate-compose.py"
+)
+gc = importlib.util.module_from_spec(_gen_spec)
+_gen_spec.loader.exec_module(gc)
+
 
 def seeded_config() -> dict:
     """Run the compose file's unconditional sed chain on a copy of config.json.
@@ -35,6 +42,11 @@ def seeded_config() -> dict:
     Only the single-quoted `sed -i '...'` lines are collected: those are the
     ones config-init runs on every start. The conditional credential edits sit
     behind env-var guards and are covered by the specific patterns they match.
+
+    Each expression is fed through sed's stdin/stdout rather than `sed -i`:
+    the in-place form renames a temp file beside the target, which fails with
+    EXDEV ("Invalid cross-device link") on Windows when the temp directory and
+    the working directory live on different drives.
     """
     text = BRIDGE.read_text(encoding="utf-8")
     expressions = re.findall(r"sed -i '([^']+)'", text)
@@ -43,9 +55,18 @@ def seeded_config() -> dict:
     with tempfile.TemporaryDirectory() as tmp:
         cfg = pathlib.Path(tmp) / "config.json"
         shutil.copy(CONFIG, cfg)
-        for expression in expressions:
-            subprocess.run(["sed", "-i", expression, str(cfg)], check=True)
-        return json.loads(cfg.read_text(encoding="utf-8"))
+        # Pass sed's program through a file: on Windows, embedded double
+        # quotes in a command-line argument are mangled by the MSYS argv
+        # conversion. A script file is equivalent and portable.
+        script = pathlib.Path(tmp) / "edits.sed"
+        script.write_text("\n".join(expressions) + "\n", encoding="utf-8")
+        result = subprocess.run(
+            ["sed", "-f", str(script)],
+            input=cfg.read_bytes(),
+            capture_output=True,
+            check=True,
+        )
+        return json.loads(result.stdout.decode("utf-8"))
 
 
 @unittest.skipUnless(shutil.which("sed"), "sed is not available")
@@ -78,6 +99,20 @@ class BridgeModeSeeding(unittest.TestCase):
         text = BRIDGE.read_text(encoding="utf-8")
         self.assertIn('"127.0.0.1:${LISTEN_PORT:-8080}:8080"', text)
         self.assertIn('"127.0.0.1:${WEBUI_PORT:-8081}:8081"', text)
+
+    def test_engine_image_is_pinned_to_the_generator_image(self):
+        text = BRIDGE.read_text(encoding="utf-8")
+        self.assertIn(f"image: {gc.ENGINE_IMAGE}", text)
+
+    def test_bridge_config_init_validates_env_values_before_sed(self):
+        text = BRIDGE.read_text(encoding="utf-8")
+        for marker in (
+            "check_text OPENCODE2API_SERVER_KEYS",
+            "check_text WEBUI_USERNAME",
+            "check_text WEBUI_PASSWORD",
+            "*[[:cntrl:]]*",
+        ):
+            self.assertIn(marker, text)
 
 
 if __name__ == "__main__":

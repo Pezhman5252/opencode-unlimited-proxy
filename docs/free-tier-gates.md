@@ -89,7 +89,7 @@ A bare `opencode`, or any third-party client UA, is refused with
 A real client sends something like:
 
 ```
-User-Agent: opencode/1.19.0 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14
+User-Agent: opencode/2.5.1 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14
 ```
 
 ## Gate 2 — canonical session id
@@ -260,7 +260,7 @@ and only the message tells you what to do next:
 |---|---|---|
 | `can only be used from within OpenCode` | the four gates, below | yes |
 | `not available in your country` | region block | **no** |
-| `FreeUsageLimitError` / usage limit | quota axis, below | no — it is per source address |
+| `FreeUsageLimitError` / usage limit | quota axis, below | no — it is per egress block (`/64` IPv6, `/32` IPv4) |
 | `Upgrade Required` | stale client fingerprint | by bumping the client |
 | `Authentication required` | a credential problem | by fixing the key |
 
@@ -318,8 +318,8 @@ shared reset boundary; different values mean separate counters.
 axis, and exits `3` on quota.
 
 This axis is what the proxy pool exists for. It is also why the pool refuses to
-pretend: `ofu-dedupe` measures real egress so that six nodes are not quietly
-serving as three.
+pretend: in the legacy external pool (`warp.enabled: false`), `ofu-dedupe`
+measures real egress so that six nodes are not quietly serving as three.
 
 ---
 

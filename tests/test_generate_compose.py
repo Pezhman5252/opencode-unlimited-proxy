@@ -12,9 +12,13 @@ Run: python3 -m unittest discover -s tests -v
 import importlib.util
 import io
 import json
+import os
 import pathlib
+import shutil
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
@@ -55,6 +59,21 @@ class ResolveBasePort(unittest.TestCase):
         for bad in (0, -1, 70000):
             with self.assertRaises(ValueError):
                 gc.resolve_base_port(bad, [])
+
+    def test_overflow_uses_the_explicit_node_count(self):
+        with self.assertRaises(ValueError):
+            gc.resolve_base_port(65534, ["http://127.0.0.1:18090"], n_nodes=3)
+        self.assertEqual(
+            gc.resolve_base_port(65534, ["http://127.0.0.1:18190"], n_nodes=2),
+            65534,
+        )
+
+    def test_ignores_non_loopback_and_direct_entries_when_inferring(self):
+        self.assertEqual(gc.resolve_base_port(None, ["direct"]), 18090)
+        self.assertEqual(
+            gc.resolve_base_port(None, ["http://10.0.0.1:9999", "http://127.0.0.1:19090"]),
+            19090,
+        )
 
 
 class ResolveNodeCount(unittest.TestCase):
@@ -256,6 +275,74 @@ class MainWritesBothArtefacts(unittest.TestCase):
             compose = (stack / "docker-compose.yml").read_text()
             self.assertIn("opencode-engine:", compose)
             self.assertNotIn("alztrk-warp-", compose)
+
+    def test_legacy_direct_pool_can_be_resized(self):
+        # Shipped config has warp.enabled=false + proxies:["direct"]; running
+        # the generator with --nodes must not crash trying to parse a port out
+        # of "direct".
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = pathlib.Path(tmp)
+            (stack / "config.json").write_text(json.dumps({
+                "warp": {"enabled": False},
+                "proxies": ["direct"],
+            }))
+            argv = ["generate-compose.py", "--nodes", "2"]
+            with mock.patch.object(gc, "STACK", stack), mock.patch.object(sys, "argv", argv):
+                with redirect_stdout(io.StringIO()):
+                    gc.main()
+            cfg = json.loads((stack / "config.json").read_text())
+            self.assertEqual(
+                cfg["proxies"],
+                ["http://127.0.0.1:18090", "http://127.0.0.1:18091"],
+            )
+            self.assertEqual(
+                (stack / "docker-compose.yml").read_text().count("container_name: ofu-warp-"), 2
+            )
+
+    def test_config_init_validates_env_values_before_sed(self):
+        text = gc.compose(3, 18090, 86400)
+        self.assertIn("check_text OPENCODE2API_SERVER_KEYS", text)
+        self.assertIn("check_text WEBUI_USERNAME", text)
+        self.assertIn("check_text WEBUI_PASSWORD", text)
+        self.assertIn("check_port LISTEN_PORT", text)
+        self.assertIn("check_port WEBUI_PORT", text)
+        self.assertIn("check_pool_size", gc.compose_engine_warp())
+
+    @unittest.skipUnless(shutil.which("sh"), "sh is not available")
+    def test_config_init_guards_reject_unsafe_values_and_long_numbers(self):
+        lines: list[str] = []
+        gc._config_init_guards(lines.append)
+        # compose turns `$$` into the literal `$` before the shell sees it.
+        base = textwrap.dedent("\n".join(lines)).replace("$$", "$")
+        shell = shutil.which("sh")
+        cases = [
+            ('check_text TEST "$V"', "ok", 0),
+            ('check_text TEST "$V"', 'a"b', 1),
+            ('check_text TEST "$V"', "a\\b", 1),
+            ('check_text TEST "$V"', "a&b", 1),
+            ('check_text TEST "$V"', "a|b", 1),
+            ('check_text TEST "$V"', "a\tb", 1),
+            ('check_text TEST "$V"', "a\nb", 1),
+            ('check_port TEST "$V"', "65535", 0),
+            ('check_port TEST "$V"', "0", 1),
+            ('check_port TEST "$V"', "65536", 1),
+            ('check_port TEST "$V"', "9" * 40, 1),
+            ('check_pool_size "$V"', "32", 0),
+            ('check_pool_size "$V"', "0", 1),
+            ('check_pool_size "$V"', "33", 1),
+            ('check_pool_size "$V"', "9" * 40, 1),
+        ]
+        for call, value, expected in cases:
+            with self.subTest(call=call, value=value):
+                result = subprocess.run(
+                    [shell, "-c", base + "\n" + call],
+                    capture_output=True,
+                    text=True,
+                    env=dict(os.environ, V=value),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(result.returncode == 0, expected == 0, result.stderr)
 
     def test_engine_warp_mode_rejects_external_pool_flags(self):
         with tempfile.TemporaryDirectory() as tmp:

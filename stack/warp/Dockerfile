@@ -30,10 +30,11 @@ COPY rotator.py .
 COPY manager.py .
 COPY entrypoint.sh .
 
-# rotator.py + manager.py are verbatim from alztrk/opencode-ip-rotator (MIT,
-# see LICENSE in this directory). entrypoint.sh is derived from that project's
-# Dockerfile.warp entrypoint: the Cloudflare ToS must be accepted explicitly
-# via WARP_ACCEPT_TOS=1 instead of being accepted silently here.
+# rotator.py + manager.py are derived from and modified versions of
+# alztrk/opencode-ip-rotator (MIT, see LICENSE in this directory).
+# entrypoint.sh is derived from that project's Dockerfile.warp entrypoint: the
+# Cloudflare ToS must be accepted explicitly via WARP_ACCEPT_TOS=1 instead of
+# being accepted silently here.
 RUN chmod +x /app/entrypoint.sh
 
 ENTRYPOINT ["/app/entrypoint.sh"]

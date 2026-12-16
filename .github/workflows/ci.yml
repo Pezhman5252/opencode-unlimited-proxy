@@ -100,7 +100,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: docker compose config
+      - name: docker compose config (default stack)
         run: docker compose -f stack/docker-compose.yml config --quiet
         env:
           WARP_ACCEPT_TOS: '1'
+
+      - name: docker compose config (bridge stack)
+        run: docker compose -f stack/docker-compose.bridge.yml config --quiet

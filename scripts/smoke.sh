@@ -3,15 +3,72 @@
 #
 #   ./scripts/smoke.sh [base_url] [api_key] [model]
 #
-# Defaults match stack/config.json (local dev key, host-network engine on 8080).
+# Defaults come from stack/.env when present (OPENCODE2API_SERVER_KEYS,
+# LISTEN_PORT, WEBUI_PORT), falling back to stack/config.json's local dev
+# defaults. Positional arguments override the base URL, API key, and model.
 # Exits non-zero on the first failure, so it can be used in CI or after an upgrade.
 
 set -uo pipefail
 
-BASE_URL="${1:-http://127.0.0.1:8080}"
-API_KEY="${2:-local-test-key}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ENV_FILE="$SCRIPT_DIR/../stack/.env"
+CONFIG_FILE="$SCRIPT_DIR/../stack/config.json"
+
+# Read a single KEY=VALUE from stack/.env without sourcing it: sourcing would
+# execute arbitrary shell text and could print or export secrets. Only the
+# keys this script needs are ever read, and the API key is never printed.
+read_env_value() {
+  local key="$1"
+  [ -f "$ENV_FILE" ] || return 1
+  awk -v key="$key" '
+    { sub(/\r$/, "") }
+    index($0, key "=") == 1 {
+      val = substr($0, length(key) + 2)
+      sub(/^[ \t]+/, "", val)
+      sub(/[ \t]+$/, "", val)
+      print val
+      found = 1
+      exit
+    }
+    END { if (!found) exit 1 }
+  ' "$ENV_FILE"
+}
+
+strip_shell_quotes() {
+  local value="$1"
+  case "$value" in
+    '"'*'"') value="${value:1:${#value}-2}" ;;
+    "'"*"'") value="${value:1:${#value}-2}" ;;
+  esac
+  printf '%s' "$value"
+}
+
+valid_port() {
+  local value="$1"
+  case "$value" in
+    ''|*[!0-9]*) return 1 ;;
+  esac
+  [ "${#value}" -le 5 ] || return 1
+  (( 10#$value >= 1 && 10#$value <= 65535 ))
+}
+
+ENV_API_KEY="$(strip_shell_quotes "$(read_env_value OPENCODE2API_SERVER_KEYS || true)")"
+case "$ENV_API_KEY" in
+  \[*)
+    # config-init expects a JSON array in OPENCODE2API_SERVER_KEYS; use its
+    # first entry for the smoke request.
+    ENV_API_KEY="$(printf '%s' "$ENV_API_KEY" | grep -oE '"[^"]*"' | head -n 1 | tr -d '"')"
+    ;;
+esac
+ENV_LISTEN_PORT="$(strip_shell_quotes "$(read_env_value LISTEN_PORT || true)")"
+if ! valid_port "$ENV_LISTEN_PORT"; then ENV_LISTEN_PORT=8080; fi
+ENV_WEBUI_PORT="$(strip_shell_quotes "$(read_env_value WEBUI_PORT || true)")"
+if ! valid_port "$ENV_WEBUI_PORT"; then ENV_WEBUI_PORT=8081; fi
+
+BASE_URL="${1:-http://127.0.0.1:$ENV_LISTEN_PORT}"
+API_KEY="${2:-${ENV_API_KEY:-local-test-key}}"
 MODEL="${3:-deepseek-v4.1-flash-free}"
-WEBUI="${WEBUI:-http://127.0.0.1:8081}"
+WEBUI="${WEBUI:-http://127.0.0.1:$ENV_WEBUI_PORT}"
 
 fail=0
 step() { printf '\n\033[1m==> %s\033[0m\n' "$1"; }
@@ -19,14 +76,14 @@ check() { if [ "$1" -eq 0 ]; then echo "PASS: $2"; else echo "FAIL: $2"; fail=1;
 
 # Windows Git Bash often only ships `python`, not `python3`. Probe both and
 # remember which one answered; an empty PY means no Python at all, and the
-# JSON-parsing steps below degrade to SKIP or a grep fallback instead of
-# grading every check as a failure.
+# JSON-parsing steps below degrade to grep/sed fallbacks instead of grading
+# every check as a failure.
 PY="$(command -v python3 2>/dev/null || command -v python 2>/dev/null || true)"
 py() {
   if [ -n "$PY" ]; then "$PY" "$@"; else return 127; fi
 }
 if [ -z "$PY" ]; then
-  echo "  note: python3/python not found -- install Python so responses can be parsed"
+  echo "  note: python3/python not found -- using shell fallbacks for JSON responses"
 fi
 
 # Record a test result in `rc` rather than relying on the status of the `[ ... ]`
@@ -47,9 +104,9 @@ try:
     print(len(json.load(sys.stdin).get("data", [])))
 except Exception:
     print(0)' 2>/dev/null)
-if [ -z "$PY" ]; then
+if [ -z "$PY" ] || [ -z "${count:-}" ]; then
   # No Python on the host: count the "id" keys instead, one per model object.
-  count=$(printf '%s' "$models" | grep -o '"id"' | wc -l)
+  count=$(printf '%s' "$models" | grep -o '"id"' | wc -l | tr -d ' ')
 fi
 rc=1
 if [ "${count:-0}" -gt 0 ]; then rc=0; fi
@@ -57,21 +114,62 @@ check $rc "v1/models returned $count models"
 
 step "3/6  egress pool"
 QUOTA_EXHAUSTED=0
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-MODE=$(py -c "
-import json
-cfg = json.load(open('${SCRIPT_DIR}/../stack/config.json'))
-print('warp' if cfg.get('warp', {}).get('enabled') else 'external')
-" 2>/dev/null)
+
+detect_mode() {
+  local mode=""
+  if [ -n "$PY" ]; then
+    mode=$(py -c 'import json,sys
+try:
+    cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+    print("warp" if cfg.get("warp", {}).get("enabled") else "external")
+except Exception:
+    pass' "$CONFIG_FILE" 2>/dev/null) || mode=""
+  fi
+  if [ -z "$mode" ]; then
+    if [ -f "$CONFIG_FILE" ] && tr -d '\r\n' < "$CONFIG_FILE" \
+        | grep -oE '"warp"[[:space:]]*:[[:space:]]*\{[^}]*\}' \
+        | grep -qE '"enabled"[[:space:]]*:[[:space:]]*true'; then
+      mode=warp
+    else
+      mode=external
+    fi
+  fi
+  printf '%s' "$mode"
+}
+
+warp_field() {
+  local health="$1" key="$2" value=""
+  if [ -n "$PY" ]; then
+    value=$(printf '%s' "$health" | py -c 'import json,sys
+try:
+    value = json.load(sys.stdin).get("warp", {}).get(sys.argv[1], "")
+except Exception:
+    value = ""
+if isinstance(value, str):
+    print(value)
+elif isinstance(value, (int, float)) and not isinstance(value, bool):
+    print(value)' "$key" 2>/dev/null) || value=""
+  fi
+  if [ -z "$value" ]; then
+    value=$(printf '%s' "$health" | tr -d '\r\n' \
+      | grep -oE '"warp"[[:space:]]*:[[:space:]]*\{[^}]*\}' \
+      | grep -oE "\"$key\"[[:space:]]*:[[:space:]]*(\"[^\"]*\"|[0-9]+)" \
+      | head -n 1 \
+      | sed -E 's/^[^:]*:[[:space:]]*//; s/^"//; s/"$//' || true)
+  fi
+  printf '%s' "$value"
+}
+
+MODE="$(detect_mode)"
 
 if [ "$MODE" = "warp" ]; then
   # The engine owns registration and rotation. Ready means at least one
   # active exit; cooling and standby are normal states, not faults.
   health=$(curl -s -m 10 "$BASE_URL/healthz")
-  status=$(printf '%s' "$health" | py -c 'import json,sys; print(json.load(sys.stdin).get("warp",{}).get("status",""))' 2>/dev/null)
-  active=$(printf '%s' "$health" | py -c 'import json,sys; print(json.load(sys.stdin).get("warp",{}).get("active",0))' 2>/dev/null)
+  status="$(warp_field "$health" status)"
+  active="$(warp_field "$health" active)"
+  cooling="$(warp_field "$health" cooling)"
   echo "  warp.status=${status:-unknown} active=${active:-0}"
-  cooling=$(printf '%s' "$health" | py -c 'import json,sys; print(json.load(sys.stdin).get("warp",{}).get("cooling",0))' 2>/dev/null)
   if [ "$status" = "ready" ] && [ "${active:-0}" -ge 1 ]; then
     check 0 "engine-managed WARP pool has an active exit"
   elif [ "${active:-0}" -eq 0 ] && [ "${cooling:-0}" -gt 0 ]; then
@@ -89,20 +187,34 @@ else
 # Proxy ports are read from the engine config so this stays correct after a
 # resize, paired with their node id so a drained node can be told apart from a
 # broken one.
-mapfile -t cfg_rows < <(py -c "
-import json
-cfg = json.load(open('${SCRIPT_DIR}/../stack/config.json'))
-proxies = cfg.get('proxies', [])
+mapfile -t cfg_rows < <(
+  if [ -n "$PY" ]; then
+    py -c 'import json,sys
+cfg = json.load(open(sys.argv[1], encoding="utf-8"))
+proxies = cfg.get("proxies", [])
 for n, proxy in enumerate(proxies):
     proxy = str(proxy)
-    if ':' not in proxy:
-        continue  # 'direct' and other non-endpoint entries have nothing to probe
-    print(chr(ord('a') + n), proxy.rsplit(':', 1)[1])
-" 2>/dev/null)
+    if ":" not in proxy:
+        continue  # direct and other non-endpoint entries have nothing to probe
+    print(chr(ord("a") + n), proxy.rsplit(":", 1)[1])' "$CONFIG_FILE" 2>/dev/null
+  elif [ -f "$CONFIG_FILE" ]; then
+    ids=abcdefghijklmnopqrstuvwxyz
+    idx=0
+    while IFS= read -r proxy; do
+      port="${proxy%\"}"
+      port="${port##*:}"
+      if valid_port "$port"; then
+        id="${ids:$idx:1}"
+        printf '%s %s\n' "$id" "$port"
+        idx=$((idx + 1))
+      fi
+    done < <(grep -oE '"http://127\.0\.0\.1:[0-9]+"' "$CONFIG_FILE" 2>/dev/null || true)
+  fi
+)
 
 # Every configured proxy must show up. A short read used to grade a six-node
 # pool as 1/1 and report success, which is worse than failing outright.
-expected=$(grep -o '"http://127.0.0.1:[0-9]*"' "${SCRIPT_DIR}/../stack/config.json" | wc -l)
+expected=$(grep -o '"http://127.0.0.1:[0-9]*"' "$CONFIG_FILE" 2>/dev/null | wc -l | tr -d ' ')
 ports=""
 if [ "${#cfg_rows[@]}" -eq 0 ] && [ "$expected" -eq 0 ]; then
   # proxies: ["direct"] -- the engine egresses straight out, there is no local
@@ -144,13 +256,14 @@ if [ -n "$ports" ]; then
   if [ "$ok" -eq "$serving" ]; then rc=0; fi
   check $rc "every serving node answers ($ok/$serving)"
 
-  # Distinctness is the whole point of the pool: quota is bucketed per source
-  # address, so two nodes sharing an address are one bucket, not two. This is
-  # the check that would have caught the "5 of 6 nodes on one address" bug.
+  # Distinctness is the whole point of the pool: quota is metered per egress
+  # block (`/64` IPv6, `/32` IPv4), so two nodes sharing an address are one
+  # bucket, not two. This is the check that would have caught the "5 of 6 nodes
+  # on one address" bug.
   distinct=$(for port in $ports; do
                curl -s -m 20 -x "http://127.0.0.1:$port" https://api.ipify.org 2>/dev/null
                echo
-             done | grep -E '^[0-9a-fA-F:.]+$' | sort -u | wc -l)
+             done | grep -E '^[0-9a-fA-F:.]+$' | sort -u | wc -l | tr -d ' ')
   echo "  $distinct distinct egress addresses across $ok serving nodes"
   rc=1
   # Distinctness is a statement about the nodes that are actually serving, not
@@ -179,13 +292,18 @@ ask_chat() { # $1 = extra json fragment (e.g. '"stream":false,')
     if grep -q 'FreeUsageLimitError\|Free usage limit reached' <<< "$body"; then
       return 2
     fi
-    if printf '%s' "$body" | py -c 'import json,sys
+    if [ -n "$PY" ] && printf '%s' "$body" | py -c 'import json,sys
 d = json.load(sys.stdin)
 if d.get("error"):
     sys.exit(1)
 msg = d["choices"][0]["message"]
 text = (msg.get("content") or "") + (msg.get("reasoning_content") or "")
 sys.exit(0 if "OK" in text else 1)' 2>/dev/null; then
+      return 0
+    fi
+    if ! grep -q '"error"' <<< "$body" \
+        && grep -q '"choices"' <<< "$body" \
+        && grep -q 'OK' <<< "$body"; then
       return 0
     fi
     echo "  (attempt $attempt failed, retrying)"
