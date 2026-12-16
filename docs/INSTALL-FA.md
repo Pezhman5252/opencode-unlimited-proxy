@@ -383,7 +383,7 @@ Docker Desktop روی Windows و macOS از Host Networking واقعی برای 
 - کانتینر موتور روی شبکه Bridge معمولی اجرا می‌شود.
 - فقط پورت‌های `8080` و `8081` روی `127.0.0.1` هاست منتشر می‌شوند (از بیرون قابل دسترسی نیستند).
 - `config-init` در این حالت به‌صورت خودکار `warp.enabled` را در کانفیگ کپی‌شده غیرفعال می‌کند.
-- ترافیک از `proxies` در `stack/config.json` خارج می‌شود؛ مقدار پیش‌فرض `["direct"]` یعنی خروجی مستقیم خود سیستم.
+- ترافیک از `proxies` در `stack/config.json` خارج می‌شود؛ مقدار پیش‌فرض `["direct"]` یعنی خروجی مستقیم خود کانتینر از طریق NAT داکر (نه پروکسی‌های شفاف ویندوز مثل Proxifier).
 - **چرخش خروجی ندارد** مگر اینکه پروکسی‌های شخصی به `proxies` اضافه کنید (بخش [سناریو C](#7-سناریو-c-استفاده-از-پروکسی‌های-شخصی-بدون-warp)).
 - نیازی به پذیرش شرایط Cloudflare WARP یا IPv6 `/64` ندارد.
 
@@ -454,13 +454,13 @@ docker logs ofu-engine-bridge
 روی Windows PowerShell حتماً از `curl.exe` استفاده کنید تا با alias داخلی PowerShell اشتباه نشود:
 
 ```powershell
-curl.exe -s http://127.0.0.1:8080/health
+curl.exe -s http://127.0.0.1:8080/healthz
 curl.exe -s http://127.0.0.1:8080/v1/models -H "Authorization: Bearer local-test-key"
 ```
 
 اگر کلید سفارشی گذاشته‌اید، جای `local-test-key` همان کلید را بگذارید.
 
-داشبورد: در مرورگر `http://127.0.0.1:8081` را باز کنید (فقط HTTP، نه HTTPS؛ و از `127.0.0.1` استفاده کنید نه `localhost`).
+داشبورد: در مرورگر `http://127.0.0.1:8081` را باز کنید (فقط HTTP، نه HTTPS؛ و از `127.0.0.1` استفاده کنید نه `localhost`). اگر Proxifier، ProxyBridge یا ابزار مشابهی روی ویندوز اجرا می‌کنید، یک قاعده برای `localhost; 127.0.0.1; ::1` با عمل `Direct` بسازید و آن را بالای قاعده عمومی (catch-all) قرار دهید؛ وگرنه همین صفحه با خطای `ERR_EMPTY_RESPONSE` باز نمی‌شود (بخش ۱۲).
 
 ### 6.4. اجرای Smoke Test در Bridge
 
@@ -472,7 +472,7 @@ bash scripts/smoke.sh
 
 اگر از PowerShell استفاده می‌کنید و Git Bash ندارید، می‌توانید وجود API و مدل‌ها را با `curl.exe` بررسی کنید و برای تست کامل از Git Bash استفاده کنید.
 
-در Bridge انتظار می‌رود مرحله ۳ (WARP pool) و در صورت `direct` بودن استخر، بررسی پروکسی‌های محلی `SKIP` شوند. این طبیعی است چون WARP در Bridge غیرفعال است و پروکسی محلی وجود ندارد. مراحل مدل‌ها، chat و WebUI باید PASS شوند.
+در Bridge انتظار می‌رود مرحله ۳ (WARP pool) و در صورت `direct` بودن استخر، بررسی پروکسی‌های محلی `SKIP` شوند. این طبیعی است چون WARP در Bridge غیرفعال است و پروکسی محلی وجود ندارد. مراحل مدل‌ها، chat و WebUI باید PASS شوند. اگر شبکه شما اجازه دسترسی مستقیم به OpenCode را نمی‌دهد (فیلترینگ، DNS آلوده یا خروجی مسدود)، `/healthz` وضعیت `degraded` نشان می‌دهد و مرحله chat شکست می‌خورد؛ در این حالت یک پروکسی HTTP/HTTPS در `proxies` قرار دهید (سناریو C) یا از VPN/TUN استفاده کنید. WebUI مستقل از این موضوع باید 200 بدهد.
 
 ### 6.5. نکات خاص Windows
 
@@ -834,7 +834,7 @@ docker compose -f stack/docker-compose.bridge.yml up -d
 | حالت | دستور | نکته |
 |---|---|---|
 | WARP پیش‌فرض | `curl -s http://127.0.0.1:8080/healthz` | `warp.status=ready` و `warp.active >= 1` مطلوب است |
-| Bridge | `curl -s http://127.0.0.1:8080/health` | WARP غیرفعال است؛ بررسی مدل‌ها و چت مهم‌تر است |
+| Bridge | `curl -s http://127.0.0.1:8080/healthz` | WARP غیرفعال است؛ `proxies` و وضعیت `ready` را نشان می‌دهد |
 | لاگ موتور WARP | `docker logs ofu-engine` | دنبال `warp`، `egress ... ready at`، `429`، `403` بگردید |
 | لاگ موتور Bridge | `docker logs ofu-engine-bridge` | خطاهای اتصال یا احراز هویت را ببینید |
 | استخر خارجی | `docker logs ofu-dedupe` | وضعیت live/distinct و DRAINED را نشان می‌دهد |
@@ -895,12 +895,13 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 | Smoke Test در Bridge در مرحله WARP `SKIP` می‌دهد | طبیعی است؛ در حالت Bridge موتور WARP را غیرفعال می‌کند و پورت محلی هم ندارد. |
 | Smoke Test در حالت WARP می‌گوید سهمیه تمام است | تا `00:00 UTC` صبر کنید یا استخر را بزرگ‌تر کنید یا IPv6 `/64` را درست کنید. |
 | OpenCode provider را نشان نمی‌دهد | مسیر فایل کانفیگ را بررسی کنید (`~/.config/opencode/opencode.jsonc`)، JSONC را از نظر کاما و آکولاد چک کنید، `baseURL` باید `/v1` داشته باشد، `package` دقیق باشد و بعد از ویرایش OpenCode را کامل ری‌استارت کنید. |
-| OpenCode خطای اتصال یا 401 می‌دهد | موتور روشن است؟ `curl -s http://127.0.0.1:8080/health` را بررسی کنید. `apiKey` در OpenCode باید دقیقاً با `OPENCODE2API_SERVER_KEYS` در `stack/.env` یکی باشد. پورت `baseURL` را هم بررسی کنید. |
+| OpenCode خطای اتصال یا 401 می‌دهد | موتور روشن است؟ `curl -s http://127.0.0.1:8080/healthz` را بررسی کنید. `apiKey` در OpenCode باید دقیقاً با `OPENCODE2API_SERVER_KEYS` در `stack/.env` یکی باشد. پورت `baseURL` را هم بررسی کنید. |
 | مدل در OpenCode پیدا یا اجرا نمی‌شود | نام مدل ممکن است از فهرست رایگان حذف شده باشد. فهرست زنده را با `/v1/models` بگیرید و فهرست `models` کانفیگ را با آن هماهنگ کنید. |
 | `--ipv6 auto` پیشوندی پیدا نمی‌کند | خروجی `ip -6 addr show scope global` را بررسی کنید. آدرس باید Global و Routed باشد نه Link-Local. اگر ندارید، پیشوند را دستی با `--ipv6 <prefix>/64` بدهید یا از Bridge/پروکسی شخصی استفاده کنید. |
 | کلید دستی رد می‌شود | کلید نباید کاراکتر کنترلی، `"`، `\`، `&` یا `|` داشته باشد. از `--generate-keys` استفاده کنید. |
 | اسکریپت `.sh` اجرا نمی‌شود (`Permission denied` / `bash: ...`) | از `bash scripts/setup.sh ...` یا در Windows از Git Bash استفاده کنید. |
 | صفحه داشبورد باز نمی‌شود | پورت `WEBUI_PORT` (پیش‌فرض 8081) و روشن بودن کانتینر را بررسی کنید؛ آدرس درست `http://127.0.0.1:8081` است. |
+| داشبورد خطای `ERR_EMPTY_RESPONSE` یا «This page isn't working» می‌دهد ولی کانتینر بالاست | یک ابزار پروکسی شفاف مثل Proxifier، ProxyBridge یا Clash TUN ترافیک `127.0.0.1` را هم به پروکسی می‌فرستد و پروکسی نمی‌تواند به loopback کلاینت برگردد. در Proxifier یک قاعده `Direct` برای `localhost; 127.0.0.1; ::1` بسازید (اگر قاعده `Localhost Bypass` از قبل هست، آن را فعال کنید) و آن را بالای قاعده catch-all قرار دهید. برای تشخیص، از داخل WSL دستور `curl http://127.0.0.1:8081/` را اجرا کنید؛ اگر 200 داد، مشکل از پروکسی ویندوز است، نه استک. |
 
 ---
 

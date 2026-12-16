@@ -255,7 +255,11 @@ docker compose -f stack/docker-compose.bridge.yml up -d
 ```
 
 In bridge mode traffic leaves through `proxies` in `stack/config.json`; the
-shipped `["direct"]` means the host's own egress. That works on Docker Desktop
+shipped `["direct"]` means the container's own egress through Docker's NAT.
+Host-level transparent proxies (Proxifier, Clash TUN, ...) do not automatically
+cover containers, so on a filtered network where `direct` cannot reach OpenCode
+the panel still loads but `/healthz` reports `degraded` until you put a reachable
+`http://`/`https://` proxy in `proxies`. That works on Docker Desktop
 because it needs no host networking, no TUN, and no IPv6 prefix. What it does
 not do is rotate: one egress address means one quota block. Supply your own
 proxies to change that. Bridge mode is an alternative, not the tested default;
@@ -675,6 +679,7 @@ failing after the configured retries.
 | Edits to `stack/config.json` seem ignored | The engine reads `/var/lib/opencode2api/config.json` from its **named volume** and prefers it over your file. `config-init` re-seeds it on `docker compose up -d`; to force it: `docker compose down && docker volume rm stack_ofu-engine && docker compose up -d`. |
 | `rename … device or resource busy` at startup | You bind-mounted the config path directly; it must be seeded by `config-init` instead. |
 | `SSL_ERROR_RX_RECORD_TOO_LONG` in the browser | You are on `https://` and/or `localhost`. Use `http://127.0.0.1:8081`. |
+| `ERR_EMPTY_RESPONSE` / "This page isn't working" at `http://127.0.0.1:8081` | A host-level transparent proxy (Proxifier, ProxyBridge, Clash TUN, ...) is also intercepting loopback and the upstream proxy cannot dial your `127.0.0.1`. Add a **Direct** rule for `localhost; 127.0.0.1; ::1` above the catch-all rule (in Proxifier, enable the existing `Localhost Bypass` rule if present) or stop the tool. To tell it apart from a dead stack, run `curl http://127.0.0.1:8081/` from WSL or a container: `200` means the panel is up and the interceptor is on the Windows side. |
 | `FreeTierError` (403) | Check the **message**, not just the type — at least four different causes share it. `can only be used from within OpenCode` is a gate and `./scripts/gate-probe.py` says which one. `not available in your country` is a region block that no header fixes. See [the gates doc](docs/free-tier-gates.md#not-a-gate-the-region-block). |
 | `warp` is `degraded` or `starting` in `/healthz` | WARP registration failed or is rate-limited. Check `docker logs ofu-engine` for `WARP` and `429`. Outbound UDP 2408 must be allowed. |
 | `FreeUsageLimitError` (429) | Not a gate. The egress block ran out of budget, reset daily at 00:00 UTC. Check `Retry-After`; on the default mode, `/healthz` shows the WARP pool and `docker logs ofu-engine` shows exits being retired and re-registered. Raise `warp.pool_size` or `retry.max_attempts`, set a routed IPv6 `/64`, or wait for the reset. See [the quota axis](docs/free-tier-gates.md#not-a-gate-the-quota-axis). |
