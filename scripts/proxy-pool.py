@@ -7,9 +7,11 @@ Usage:
   ./scripts/proxy-pool.py --file proxies.txt --update-config
 
 This provides an alternative egress route to Cloudflare WARP. If you have your own
-HTTP, HTTPS, or SOCKS proxies (residential, datacenter, Tor, SSH tunnels, etc.),
-this tool validates them against OpenCode upstream endpoints before adding them
-to the gateway configuration.
+HTTP or HTTPS proxies (residential, datacenter, SSH tunnels, etc.), this tool
+validates them against OpenCode upstream endpoints before adding them to the
+gateway configuration. It uses Python's standard HTTP proxy support, so it
+validates http:// and https:// URLs only -- SOCKS is not validated here (see
+README.md).
 """
 
 from __future__ import annotations
@@ -46,9 +48,11 @@ def check_proxy(proxy_url: str, timeout: float = DEFAULT_TIMEOUT) -> tuple[bool,
     opener = urllib.request.build_opener(
         urllib.request.ProxyHandler({"http": normalized, "https": normalized})
     )
-    # Realistic headers
+    # Realistic client headers, matching scripts/gate-probe.py's default --ua:
+    # the proxy tester's probes should look like the same client the gateway
+    # reproduces, and the 2026-12 client line is opencode/2.5.1.
     opener.addheaders = [
-        ("User-Agent", "opencode/1.19.0 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14"),
+        ("User-Agent", "opencode/2.5.1 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14"),
         ("Accept", "*/*"),
     ]
 
