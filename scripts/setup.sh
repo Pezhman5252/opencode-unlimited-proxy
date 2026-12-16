@@ -16,7 +16,7 @@ ENV_EXAMPLE="$STACK_DIR/.env.example"
 
 # Display helpers
 info()  { printf '\033[34mℹ\033[0m %s\n' "$1"; }
-ok()    { printf '\033[32m✔\033[0m %s\n' "$1"; }
+ok()    { printf '\033[32m✔\033[0m\n' "$1" | sed 's/✔ *//; s/^/✔ /'; }
 warn()  { printf '\033[33m⚠\033[0m %s\n' "$1"; }
 err()   { printf '\033[31m✖\033[0m %s\n' "$1"; }
 
@@ -222,7 +222,17 @@ fi
 printf "\n\033[1m=== Setup Complete ===\033[0m\n"
 printf "Next steps:\n"
 printf "  1. Start the gateway:\n"
-printf "     \033[36mcd stack && docker compose up -d\033[0m\n"
+if [ "$OS" = "Linux" ]; then
+    printf "     \033[36mcd stack && docker compose up -d\033[0m\n"
+else
+    # Docker Desktop on Windows/macOS cannot bind source addresses on the host
+    # network namespace, so the WARP/rotation compose file will not work there.
+    # The bridge stack is self-contained: it seeds its own config with WARP
+    # disabled and publishes 127.0.0.1:8080/8081 via normal port mappings.
+    printf "     \033[36mcd stack && docker compose -f docker-compose.bridge.yml up -d\033[0m\n"
+    printf "     (bridge mode: required on macOS/Windows -- plain 'docker compose up'\n"
+    printf "      starts the host-network stack, which Docker Desktop cannot serve)\n"
+fi
 printf "  2. Verify health:\n"
 printf "     \033[36m./scripts/smoke.sh\033[0m\n"
 printf "  3. Test upstream gates directly:\n"
