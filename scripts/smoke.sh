@@ -104,7 +104,7 @@ else
     id=${row%% *}; port=${row##* }
     total=$((total + 1))
     ip=$(curl -s -m 20 -x "http://127.0.0.1:$port" https://api.ipify.org 2>/dev/null)
-    if printf '%s' "$ip" | grep -qE '^[0-9a-fA-F:.]+$'; then
+    if grep -qE '^[0-9a-fA-F:.]+$' <<< "$ip"; then
       ok=$((ok + 1)); echo "  $id :$port -> $ip"
     elif is_drained "$id"; then
       drained=$((drained + 1)); echo "  $id :$port -> drained by ofu-dedupe (expected)"
@@ -147,7 +147,10 @@ ask_chat() { # $1 = extra json fragment (e.g. '"stream":false,')
     body=$(curl -s -m 150 -X POST "$BASE_URL/v1/chat/completions" \
       -H "Authorization: Bearer $API_KEY" -H 'Content-Type: application/json' \
       -d "{\"model\":\"$MODEL\",${extra}\"messages\":[{\"role\":\"user\",\"content\":\"Reply with exactly: OK\"}],\"max_tokens\":200}")
-    if printf '%s' "$body" | grep -q 'FreeUsageLimitError\|Free usage limit reached'; then
+    # Herestring, not `printf | grep -q`: under pipefail, an early grep match
+    # can SIGPIPE the writer and flip the pipeline's exit code, so a real
+    # FreeUsageLimitError could be read as "no match".
+    if grep -q 'FreeUsageLimitError\|Free usage limit reached' <<< "$body"; then
       return 2
     fi
     if printf '%s' "$body" | python3 -c 'import json,sys

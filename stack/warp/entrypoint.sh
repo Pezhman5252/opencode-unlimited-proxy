@@ -80,7 +80,10 @@ until [ "$registered" -eq 1 ]; do
         break
     fi
     # Permanent condition, not a 429: the node already has a registration.
-    if printf '%s' "$output" | grep -qi "Old registration is still around"; then
+    # Herestring, not `printf | grep -q`: under pipefail, an early grep match
+    # can SIGPIPE the writer and flip the pipeline's exit code, which would
+    # misread "Old registration is still around" as a transient failure.
+    if grep -qi "Old registration is still around" <<< "$output"; then
         echo "entrypoint: existing registration present; continuing." >&2
         registered=1
         break
