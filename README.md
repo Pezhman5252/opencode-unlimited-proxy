@@ -259,7 +259,7 @@ shipped `["direct"]` means the container's own egress through Docker's NAT.
 Host-level transparent proxies (Proxifier, Clash TUN, ...) do not automatically
 cover containers, so on a filtered network where `direct` cannot reach OpenCode
 the panel still loads but `/healthz` reports `degraded` until you put a reachable
-`http://`/`https://` proxy in `proxies`. That works on Docker Desktop
+`http://`/`https://` proxy in `proxies`. Bridge mode works on Docker Desktop
 because it needs no host networking, no TUN, and no IPv6 prefix. What it does
 not do is rotate: one egress address means one quota block. Supply your own
 proxies to change that. Bridge mode is an alternative, not the tested default;
