@@ -43,7 +43,8 @@ re-registers colliding nodes one at a time, and drains the nodes that cannot be
 given a distinct address.
 
 ### Inference engine — pulled at runtime, not distributed here
-`ghcr.io/jasonxu114514/opencode2api:latest` — [`jasonxu114514/opencode2api`](https://github.com/jasonxu114514/opencode2api),
+`ghcr.io/jasonxu114514/opencode2api:v1.5.2` (pinned in `stack/generate-compose.py`) —
+[`jasonxu114514/opencode2api`](https://github.com/jasonxu114514/opencode2api),
 **GPL-3.0**. This repository ships only a Compose reference to that image.
 If you redistribute a derivative that includes the engine, GPL-3.0 applies to
 that derivative.

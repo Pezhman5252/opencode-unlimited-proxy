@@ -26,8 +26,12 @@ services:
         # In bridge mode, bind inside the container to 0.0.0.0 so Docker port mapping reaches it
         sed -i 's/"127.0.0.1:8080"/"0.0.0.0:8080"/' /tmp/config.json
         sed -i 's/"127.0.0.1:8081"/"0.0.0.0:8081"/' /tmp/config.json
-        # Disable engine-managed WARP (since WARP source-binding requires host namespace)
-        sed -i 's/"enabled": true/"enabled": false/' /tmp/config.json
+        # Disable engine-managed WARP (since WARP source-binding requires host namespace).
+        # The substitution is scoped to the warp block: sed replaces per line, and
+        # both the warp block and the webui block have an "enabled": true line, so
+        # an unscoped expression switched the dashboard off too -- while the ports
+        # mapping below publishes it and the two rebinds above expect it running.
+        sed -i '/"warp": {/,/}/ s/"enabled": true/"enabled": false/' /tmp/config.json
         if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then
           sed -i "s|\"local-test-key\"|\"$$OPENCODE2API_SERVER_KEYS\"|g" /tmp/config.json
         fi
