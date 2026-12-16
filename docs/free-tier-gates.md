@@ -41,7 +41,11 @@ A re-check of this document's claims against the tier as it stands in December
   `ll-alpha-free`, `glm-5.3-flash-free`, `minimax-m3.1-flash-free`,
   `longcat-2.5-preview-free`) are on the tier any more, and the engine v1.5.2
   release notes say retired models may now answer **`410`** instead of
-  disappearing quietly.
+  disappearing quietly. (Dated addendum, 2026-12-16: `tidepool-alpha-free` has
+  since left the live catalogue too — measured that day, `/zen/v1/models`
+  carries eleven free names and the string `tidepool` appears nowhere in the
+  response. The twelve-model list above is kept as a dated record, not
+  corrected in place.)
 - **The gates are now stated policy, not only reverse engineering.** The
   official docs say: *"Free-tier chat models require OpenCode; use paid models
   or Go from other clients."* The documented inference endpoints moved to an

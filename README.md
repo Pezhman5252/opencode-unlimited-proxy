@@ -88,7 +88,7 @@ Cloudflare terms.
 
 **Does**
 - Serves OpenCode's anonymous free-tier models through an OpenAI-compatible API,
-  with **no key and no cost** — twelve at the time of writing (2026-12), listed in
+  with **no key and no cost** — eleven at the time of writing (2026-12-16), listed in
   [OpenCode CLI](#opencode-cli) below.
 - Reproduces the complete client fingerprint the free tier gates on — including
   the two most people miss: a tool named exactly `read`, and forced
@@ -393,7 +393,7 @@ Two defaults are the upstream's and are meant to be changed before this is
 exposed anywhere:
 
 | Setting | Shipped value | Why it matters |
-|---|---|---|
+|---|---|
 | `server_keys` | `["local-test-key"]` | The only thing stopping unbilled traffic |
 | `webui.username` / `webui.password` | `admin` / `changeme-changeme` | The dashboard is the admin surface |
 
@@ -429,7 +429,6 @@ engine reads it only at startup; an edit with no restart is silently discarded.
       "models": {
         "big-pickle": {},
         "muse-ember-1.1-free": {},
-        "tidepool-alpha-free": {},
         "iceman-free": {},
         "deepseek-v4.1-flash-free": {},
         "flint-v1.1-free": {},
@@ -539,6 +538,12 @@ had left the tier; `big-pickle`, `deepseek-v4.1-flash-free`,
 of the snippet above is new. Engine v1.5.2 notes that retired models may now
 answer `410` Gone, so handle that state in anything that calls the gateway
 directly.
+
+On 2026-12-16 `tidepool-alpha-free` left the live catalogue: measured that day,
+`/zen/v1/models` no longer carries the name at all, leaving eleven free names,
+ten of them chat. The snippet above was updated the same day. A retired name
+kept in a picker fails to resolve — on engine v1.5.2 possibly with a `410` —
+so drop it from client configs rather than waiting for it to come back.
 
 So treat `/v1/models` as the truth and any list here as a convenience:
 
