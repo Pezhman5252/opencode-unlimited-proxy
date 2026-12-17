@@ -186,17 +186,24 @@ if [ "$MODE" = "warp" ]; then
 else
 # Proxy ports are read from the engine config so this stays correct after a
 # resize, paired with their node id so a drained node can be told apart from a
-# broken one.
-mapfile -t cfg_rows < <(
+# broken one. Only the generated local pool (http://127.0.0.1:<port>) is probed
+# here: a remote or SOCKS proxy needs its own scheme/credentials and is not a
+# node this script can judge. `while read` keeps this working on Bash 3.2 too.
+cfg_rows=()
+while IFS= read -r row; do
+  [ -n "$row" ] && cfg_rows+=("$row")
+done < <(
   if [ -n "$PY" ]; then
     py -c 'import json,sys
 cfg = json.load(open(sys.argv[1], encoding="utf-8"))
 proxies = cfg.get("proxies", [])
 for n, proxy in enumerate(proxies):
     proxy = str(proxy)
-    if ":" not in proxy:
-        continue  # direct and other non-endpoint entries have nothing to probe
-    print(chr(ord("a") + n), proxy.rsplit(":", 1)[1])' "$CONFIG_FILE" 2>/dev/null
+    if not proxy.startswith("http://127.0.0.1:"):
+        continue  # direct, remote, and SOCKS entries are not local nodes
+    port = proxy.rsplit(":", 1)[1].rstrip("/")
+    if port.isdigit():
+        print(chr(ord("a") + n), port)' "$CONFIG_FILE" 2>/dev/null
   elif [ -f "$CONFIG_FILE" ]; then
     ids=abcdefghijklmnopqrstuvwxyz
     idx=0
@@ -212,14 +219,14 @@ for n, proxy in enumerate(proxies):
   fi
 )
 
-# Every configured proxy must show up. A short read used to grade a six-node
-# pool as 1/1 and report success, which is worse than failing outright.
+# Every configured local proxy must show up. A short read used to grade a
+# six-node pool as 1/1 and report success, which is worse than failing outright.
 expected=$(grep -o '"http://127.0.0.1:[0-9]*"' "$CONFIG_FILE" 2>/dev/null | wc -l | tr -d ' ')
 ports=""
 if [ "${#cfg_rows[@]}" -eq 0 ] && [ "$expected" -eq 0 ]; then
-  # proxies: ["direct"] -- the engine egresses straight out, there is no local
-  # pool to probe, so this is a SKIP rather than a misread config.
-  echo "SKIP: no local proxy pool configured (direct egress) -- nothing to probe"
+  # proxies: ["direct"], a remote proxy, or a SOCKS proxy -- none of these is a
+  # local pool to probe, so this is a SKIP rather than a misread config.
+  echo "SKIP: no local loopback proxy pool configured -- per-node egress probes skipped"
 elif [ "${#cfg_rows[@]}" -ne "$expected" ]; then
   echo "FAIL: read ${#cfg_rows[@]} of $expected proxy entries from stack/config.json"
   fail=1

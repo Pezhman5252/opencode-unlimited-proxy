@@ -67,5 +67,27 @@ class SmokeDedupeThreshold(unittest.TestCase):
         self.assertIn("ofu-dedupe", block)
 
 
+class SmokeCustomProxyHandling(unittest.TestCase):
+    """The egress step only probes the generated local loopback pool."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = SMOKE.read_text(encoding="utf-8")
+
+    def test_remote_and_socks_proxies_are_not_treated_as_local_nodes(self):
+        # A remote/socks proxy has a port but is not a probeable local node.
+        # Counting it here used to make step 3 fail on a healthy custom-proxy
+        # install because `expected` counts only loopback entries.
+        block = self.src.split("cfg_rows=()", 1)[1].split("expected=", 1)[0]
+        self.assertIn('proxy.startswith("http://127.0.0.1:")', block)
+        self.assertNotIn('if ":" not in proxy:', block)
+        self.assertIn("no local loopback proxy pool configured", self.src)
+
+    def test_uses_a_bash_3_2_compatible_read_loop(self):
+        # macOS still ships Bash 3.2, which has no `mapfile` builtin.
+        self.assertNotIn("mapfile", self.src)
+        self.assertIn('done < <(', self.src)
+
+
 if __name__ == "__main__":
     unittest.main()

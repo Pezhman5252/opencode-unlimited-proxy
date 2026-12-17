@@ -13,25 +13,30 @@ answer is short.
 
 | Surface | Default | Reachable from |
 |---|---|---|
-| API `:8080` | `listen: 127.0.0.1:8080`, `anonymous: true` | this machine only |
+| API `:8080` | `listen: 127.0.0.1:8080`, `anonymous: true`, `server_keys: ["local-test-key"]` | this machine only; `/v1/*` requires the Bearer key |
 | Dashboard `:8081` | `listen: 127.0.0.1:8081` | this machine only |
 | API key | `server_keys: ["local-test-key"]` | — |
 | Dashboard login | `admin` / `changeme-changeme` | — |
 
-`anonymous: true` is the feature, not a mistake: the gateway is meant to be
-usable by your own tools without a credential. It also means the API has no
-authentication of its own, so **the bind address is the only access control on
-it.** If you widen that bind without first setting a real key and putting it
-behind something that terminates TLS, you have published a way to spend your
-quota.
+`anonymous: true` is about the **upstream** free tier: it lets the engine call
+OpenCode without a Zen/Go account key. It does **not** disable local API
+authentication. With the shipped non-empty `server_keys`, `/v1/*` requires
+`Authorization: Bearer <key>`; `/healthz` is intentionally unauthenticated so a
+local health check does not need a credential. The shipped key is a public
+placeholder, so the loopback bind still matters: set a real key before widening
+it. If you clear `server_keys`, the bind address becomes the only access control
+on the API.
 
-The API key you set is still not an authentication system in the usual sense.
-Do not rely on it alone to make an internet-facing service safe.
+The API key is a local shared secret, not a user account system. Do not rely on
+it alone to make an internet-facing service safe; put a TLS terminator and real
+authentication in front of it.
 
 ## Before exposing this to another machine
 
-1. Set a real `server_keys` value and a real `webui.password` in
-   `stack/config.json`.
+1. Set a real `server_keys` value and a real dashboard password. Prefer
+   `OPENCODE2API_SERVER_KEYS` and `WEBUI_PASSWORD` in `stack/.env`, because
+   `config-init` re-seeds the volume from the seed config and `.env` on every
+   `up`; a credential entered only in the dashboard is lost there.
 2. Restart the engine, not just the stack. `config-init` re-seeds the config
    volume on every `up`, but the engine only reads it at startup:
    ```bash
@@ -47,11 +52,17 @@ Do not rely on it alone to make an internet-facing service safe.
    ss -ltnp | grep -E '8080|8081'
    ```
 
-## The WARP nodes are privileged by necessity
+## The legacy external WARP nodes are privileged by necessity
+
+The default engine-managed WARP mode (`warp.enabled: true`) runs only the engine
+and the one-shot `config-init` container; it needs no privileged container,
+`NET_ADMIN`, or TUN device. The privileged containers below exist only in the
+legacy external pool (`warp.enabled: false`).
 
 Each `alztrk-warp-*` container runs with `privileged: true`, `cap_add: NET_ADMIN`
 and `/dev/net/tun`, because a WARP tunnel is a network-namespace construct and
-this is how it is built. That is inherent to the approach, not an oversight.
+this is how it is built. That is inherent to that legacy approach, not an
+oversight.
 
 The practical consequences:
 

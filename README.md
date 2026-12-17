@@ -259,7 +259,7 @@ shipped `["direct"]` means the container's own egress through Docker's NAT.
 Host-level transparent proxies (Proxifier, Clash TUN, ...) do not automatically
 cover containers, so on a filtered network where `direct` cannot reach OpenCode
 the panel still loads but `/healthz` reports `degraded` until you put a reachable
-`http://`/`https://` proxy in `proxies`. Bridge mode works on Docker Desktop
+`http://`, `https://`, or `socks5h://` proxy in `proxies`. Bridge mode works on Docker Desktop
 because it needs no host networking, no TUN, and no IPv6 prefix. What it does
 not do is rotate: one egress address means one quota block. Supply your own
 proxies to change that. Bridge mode is an alternative, not the tested default;
@@ -275,8 +275,10 @@ not been run on Docker Desktop.
 
 Until someone does, your realistic options are a Linux host, bridge mode with
 your own egress, or a remote proxy reachable by hostname: `proxies` accepts
-`http://user:pass@your-proxy:3128`-style HTTP/HTTPS entries. That path is
-untested here, so treat it as a lead rather than a recipe.
+`http://user:pass@your-proxy:3128`-style HTTP/HTTPS entries and
+`socks5h://host:port` entries (engine v1.5.2; verified here with a live SOCKS5
+proxy). The bundled `proxy-pool.py` tester validates HTTP/HTTPS only. The
+remote path is otherwise untested, so treat it as a lead rather than a recipe.
 
 ## Variations, verification and defaults
 
@@ -330,8 +332,9 @@ and optionally updates `stack/config.json`:
 `--update-config` sets `warp.enabled: false` and replaces `proxies` with the
 working list; then start `config-init` and `opencode-engine` only. The tester
 uses Python's standard HTTP proxy support, so it validates `http://` and
-`https://` proxies, not SOCKS. The engine's `proxies` entries are URLs; pass the
-same form.
+`https://` proxies only. Engine v1.5.2 also accepts `socks5h://host:port`
+entries in `proxies` (verified with a live SOCKS5 proxy), but `proxy-pool.py`
+will not validate them; add those directly to `stack/config.json`.
 
 **Bridge mode (no WARP).** For Docker Desktop, Kubernetes, or any host where
 `network_mode: host` is unavailable or unwanted:
@@ -394,8 +397,11 @@ of anything running locally:
 
 **Both listeners bind to `127.0.0.1` by default**, which is every documented use
 of this stack. To reach it from another machine, put it behind your own TLS
-terminator or a VPN rather than widening the bind: the API is anonymous by
-design (`anonymous: true`, see above), so anything that can reach `:8080` can
+terminator or a VPN rather than widening the bind. `anonymous: true` refers to
+the **upstream** free tier (no OpenCode account key), not to the local API:
+with the shipped non-empty `server_keys`, `/v1/*` requires
+`Authorization: Bearer <key>`, and the shipped key is a public placeholder. Set
+a real key before widening the bind, or anything that can reach `:8080` can
 spend your quota.
 
 Two defaults are the upstream's and are meant to be changed before this is
@@ -417,6 +423,8 @@ docker compose restart opencode-engine
 
 `config-init` re-seeds the volume from the seed config on every start, but the
 engine reads it only at startup; an edit with no restart is silently discarded.
+Keep the key and password in `.env` (or the seed config): a value entered only
+through the dashboard is written to the volume and lost on the next `up -d`.
 
 ## Point your tools at it
 
@@ -745,7 +753,8 @@ gate.
 
 ### The alternative that sidesteps all of it
 This bundle makes no assumption about where the proxies come from. `config.json`
-takes an HTTP/HTTPS proxy list (SOCKS is untested here). If you have your own
+takes an HTTP/HTTPS or `socks5h://` proxy list (the bundled tester validates
+HTTP/HTTPS only). If you have your own
 egress — a residential pool, a datacentre fleet, a company gateway — use that and
 start only `docker compose up -d config-init opencode-engine`. Cloudflare's terms
 then have no bearing on your setup, and neither do their rotators' limits.
@@ -829,7 +838,7 @@ NOTICE                       third-party attribution
 ## Development
 
 ```bash
-python3 -m unittest discover -s tests -v   # 185 tests, no dependencies, no stack
+python3 -m unittest discover -s tests -v   # 187 tests, no dependencies, no stack
 ```
 
 The tests cover the shipped configuration, the generator and its output sync,
