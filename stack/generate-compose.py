@@ -53,10 +53,13 @@ def _config_init_guards(w) -> None:
     """Reject env values that would corrupt JSON or inject sed syntax."""
     guards = r'''        set -eu
         fail() { echo "config-init: $*" >&2; exit 1; }
-        check_text() {
+        check_controls() {
           case "$$2" in
             *[[:cntrl:]]*) fail "$$1 contains a control character" ;;
           esac
+        }
+        check_text() {
+          check_controls "$$1" "$$2"
           if printf '%s' "$$2" | grep -qF -e '"' -e '\' -e '&' -e '|'; then
             fail "$$1 contains a character config-init cannot substitute safely"
           fi
@@ -72,8 +75,154 @@ def _config_init_guards(w) -> None:
             ''|*[!0-9]*|???*) fail "WARP_POOL_SIZE must be an integer between 1 and 32" ;;
           esac
           if [ "$$1" -lt 1 ] || [ "$$1" -gt 32 ]; then fail "WARP_POOL_SIZE must be between 1 and 32"; fi
+        }
+        normalize_server_keys() {
+          RAW_KEYS="$$OPENCODE2API_SERVER_KEYS" awk '
+            function bad(msg) {
+              print "config-init: OPENCODE2API_SERVER_KEYS " msg > "/dev/stderr"
+              exit 1
+            }
+            function skip_spaces(s, i, n) {
+              while (i <= n && (substr(s, i, 1) == " " || substr(s, i, 1) == "\t")) {
+                i++
+              }
+              return i
+            }
+            BEGIN {
+              s = ENVIRON["RAW_KEYS"]
+              sub(/^[ \t]+/, "", s)
+              sub(/[ \t]+$/, "", s)
+              n = length(s)
+              if (n == 0) bad("must not be empty")
+              if (substr(s, 1, 1) != "[") {
+                if (index(s, "\"") || index(s, "\\") || index(s, "&") || index(s, "|")) {
+                  bad("contains a character config-init cannot substitute safely")
+                }
+                printf "[\"%s\"]\n", s
+                exit 0
+              }
+              out = ""
+              count = 0
+              i = skip_spaces(s, 2, n)
+              if (i > n) bad("JSON array syntax error: missing closing ]")
+              if (substr(s, i, 1) == "]") bad("must contain at least one key")
+              while (1) {
+                if (i > n) bad("JSON array syntax error: missing closing ]")
+                if (substr(s, i, 1) != "\"") bad("JSON array entries must be double-quoted strings")
+                i++
+                val = ""
+                closed = 0
+                while (i <= n) {
+                  c = substr(s, i, 1)
+                  if (c == "\"") {
+                    closed = 1
+                    i++
+                    break
+                  }
+                  if (c == "\\") bad("backslash escapes are not supported")
+                  if (c == "&" || c == "|") bad("contains a character config-init cannot substitute safely")
+                  val = val c
+                  i++
+                }
+                if (!closed) bad("JSON array string is not closed")
+                if (length(val) == 0) bad("contains an empty key")
+                count++
+                if (count > 1) out = out ","
+                out = out "\"" val "\""
+                i = skip_spaces(s, i, n)
+                if (i > n) bad("JSON array syntax error: missing closing ]")
+                c = substr(s, i, 1)
+                if (c == ",") {
+                  i = skip_spaces(s, i + 1, n)
+                  if (i > n || substr(s, i, 1) != "\"") bad("JSON array syntax error: expected a quoted key after comma")
+                  continue
+                }
+                if (c == "]") {
+                  i = skip_spaces(s, i + 1, n)
+                  if (i <= n) bad("JSON array syntax error: trailing characters after ]")
+                  break
+                }
+                bad("JSON array syntax error: expected comma or closing ]")
+              }
+              printf "[%s]\n", out
+            }
+          '
         }'''
     for line in guards.splitlines():
+        w(line)
+
+
+def _config_init_server_keys(w) -> None:
+    """Apply OPENCODE2API_SERVER_KEYS as a scalar key or a JSON array."""
+    lines = r'''        if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then
+          check_controls OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"
+          normalized_keys="$$(normalize_server_keys)" || exit 1
+          NORMALIZED_KEYS="$$normalized_keys" awk '
+            BEGIN { keys = ENVIRON["NORMALIZED_KEYS"]; text = "" }
+            { text = text $$0 "\n" }
+            END {
+              if (!match(text, /"server_keys"[[:space:]]*:/)) exit 2
+              pos = RSTART + RLENGTH
+              n = length(text)
+              while (pos <= n && substr(text, pos, 1) ~ /[[:space:]]/) pos++
+              if (substr(text, pos, 1) != "[") {
+                print "config-init: server_keys in config.json must be an array" > "/dev/stderr"
+                exit 1
+              }
+              depth = 0
+              in_string = 0
+              escaped = 0
+              end = pos
+              while (end <= n) {
+                c = substr(text, end, 1)
+                if (in_string) {
+                  if (escaped) {
+                    escaped = 0
+                  } else if (c == "\\") {
+                    escaped = 1
+                  } else if (c == "\"") {
+                    in_string = 0
+                  }
+                } else if (c == "\"") {
+                  in_string = 1
+                } else if (c == "[") {
+                  depth++
+                } else if (c == "]") {
+                  depth--
+                  if (depth == 0) break
+                }
+                end++
+              }
+              if (end > n || depth != 0) {
+                print "config-init: could not parse server_keys array in config.json" > "/dev/stderr"
+                exit 1
+              }
+              printf "%s", substr(text, 1, pos - 1) keys substr(text, end + 1)
+            }
+          ' /tmp/config.json > /tmp/config.json.tmp || fail "could not locate server_keys in config.json"
+          mv /tmp/config.json.tmp /tmp/config.json
+        fi'''
+    for line in lines.splitlines():
+        w(line)
+
+
+def _config_init_proxyfile(w) -> None:
+    """Copy the optional stack/proxies.txt (or configured relative path) into the volume."""
+    lines = r'''        proxyfile="$$(sed -n 's/.*"proxyfile"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' /seed.json | head -n 1)"
+        if [ -n "$$proxyfile" ]; then
+          case "$$proxyfile" in
+            /*|*..*|config.json|*/config.json|.env*|*/.env*)
+              fail "proxyfile must be a relative path under stack/ other than config.json or .env files" ;;
+            *[!A-Za-z0-9._/-]*)
+              fail "proxyfile may contain only letters, digits, '.', '_', '-', and '/'" ;;
+          esac
+          if [ -L "/host-stack/$$proxyfile" ] || [ ! -f "/host-stack/$$proxyfile" ]; then
+            fail "proxyfile stack/$$proxyfile was not found or is not a regular file; create it before starting config-init"
+          fi
+          mkdir -p "$$(dirname "/vol/$$proxyfile")"
+          install -o 1000 -g 1000 -m 0644 "/host-stack/$$proxyfile" "/vol/$$proxyfile"
+        fi'''
+    for line in lines.splitlines():
         w(line)
 
 
@@ -140,10 +289,7 @@ def compose(n_nodes: int, base_port: int, node_rotation: int, engine_warp: bool 
     w("      - |")
     _config_init_guards(w)
     w("        cp /seed.json /tmp/config.json")
-    w('        if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then')
-    w('          check_text OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"')
-    w('          sed -i "s|\\"local-test-key\\"|\\"$$OPENCODE2API_SERVER_KEYS\\"|g" /tmp/config.json')
-    w("        fi")
+    _config_init_server_keys(w)
     w('        if [ -n "$$WEBUI_USERNAME" ]; then')
     w('          check_text WEBUI_USERNAME "$$WEBUI_USERNAME"')
     w('          sed -i "s|\\"username\\": \\"admin\\"|\\"username\\": \\"$$WEBUI_USERNAME\\"|" /tmp/config.json')
@@ -160,9 +306,11 @@ def compose(n_nodes: int, base_port: int, node_rotation: int, engine_warp: bool 
     w('          check_port WEBUI_PORT "$$WEBUI_PORT"')
     w('          sed -i "s|\\"127.0.0.1:8081\\"|\\"127.0.0.1:$$WEBUI_PORT\\"|" /tmp/config.json')
     w("        fi")
+    _config_init_proxyfile(w)
     w("        install -o 1000 -g 1000 -m 0644 /tmp/config.json /vol/config.json")
     w("    volumes:")
     w("      - ./config.json:/seed.json:ro")
+    w("      - ./:/host-stack:ro   # optional stack/proxies.txt for proxyfile")
     w("      - ofu-engine:/vol")
     w('    restart: "no"')
     w("")
@@ -301,10 +449,7 @@ def compose_engine_warp() -> str:
     w("        else")
     w("          cp /seed.json /tmp/config.json")
     w("        fi")
-    w('        if [ -n "$$OPENCODE2API_SERVER_KEYS" ]; then')
-    w('          check_text OPENCODE2API_SERVER_KEYS "$$OPENCODE2API_SERVER_KEYS"')
-    w('          sed -i "s|\\"local-test-key\\"|\\"$$OPENCODE2API_SERVER_KEYS\\"|g" /tmp/config.json')
-    w("        fi")
+    _config_init_server_keys(w)
     w('        if [ -n "$$WEBUI_USERNAME" ]; then')
     w('          check_text WEBUI_USERNAME "$$WEBUI_USERNAME"')
     w('          sed -i "s|\\"username\\": \\"admin\\"|\\"username\\": \\"$$WEBUI_USERNAME\\"|" /tmp/config.json')
@@ -325,9 +470,11 @@ def compose_engine_warp() -> str:
     w('          check_pool_size "$$WARP_POOL_SIZE"')
     w('          sed -i "s|\\"pool_size\\": 4|\\"pool_size\\": $$WARP_POOL_SIZE|" /tmp/config.json')
     w("        fi")
+    _config_init_proxyfile(w)
     w("        install -o 1000 -g 1000 -m 0644 /tmp/config.json /vol/config.json")
     w("    volumes:")
     w("      - ./config.json:/seed.json:ro")
+    w("      - ./:/host-stack:ro   # optional stack/proxies.txt for proxyfile")
     w("      - ofu-engine:/vol")
     w('    restart: "no"')
     w("")
@@ -422,21 +569,23 @@ def main() -> None:
                 "set warp.enabled to false in stack/config.json to use it"
             )
         compose_path = STACK / "docker-compose.yml"
-        compose_path.write_text(compose_engine_warp())
-        cfg["proxies"] = ["direct"]
-        cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
+        compose_path.write_text(compose_engine_warp(), encoding="utf-8", newline="\n")
+        # Engine-managed WARP routes free-model traffic itself; proxies and
+        # proxyfile may still be configured for metadata or opt-in fallback,
+        # so this mode must not silently discard them.
         print("docker-compose.yml: engine-managed WARP pool, no external nodes")
-        print('config.json proxies: ["direct"]')
+        if cfg.get("proxies") or cfg.get("proxyfile"):
+            print("config.json: existing proxies/proxyfile preserved")
         return
 
     n_nodes = resolve_node_count(args.nodes, current)
     base_port = resolve_base_port(args.base_port, current, n_nodes=n_nodes)
 
     compose_path = STACK / "docker-compose.yml"
-    compose_path.write_text(compose(n_nodes, base_port, args.node_rotation))
+    compose_path.write_text(compose(n_nodes, base_port, args.node_rotation), encoding="utf-8", newline="\n")
 
     cfg["proxies"] = proxies(base_port, n_nodes)
-    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n")
+    cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8", newline="\n")
 
     print(f"docker-compose.yml: {n_nodes} nodes on ports {base_port}-{base_port + n_nodes - 1}")
     print(f"config.json proxies: {cfg['proxies']}")

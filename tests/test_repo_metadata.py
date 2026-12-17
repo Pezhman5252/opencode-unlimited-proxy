@@ -15,6 +15,7 @@ Run: python3 -m unittest discover -s tests -v
 
 import pathlib
 import re
+import unicodedata
 import unittest
 
 REPO = pathlib.Path(__file__).resolve().parent.parent
@@ -130,6 +131,53 @@ class GeneratedFileIsNotHandEdited(unittest.TestCase):
             "the first line of docker-compose.yml is what stops a hand edit "
             "from looking legitimate to someone opening the file",
         )
+
+
+class DocumentationInternalLinksResolve(unittest.TestCase):
+    """Persian guide anchors must match GitHub slugs (which drop ZWNJ)."""
+
+    @staticmethod
+    def github_slug(heading: str) -> str:
+        out = []
+        for char in heading.strip().lower():
+            if char in " -_":
+                out.append(char)
+            elif char.isspace():
+                out.append("-")
+            elif char.isalnum() or unicodedata.category(char).startswith("M"):
+                out.append(char)
+        return "".join(out).replace(" ", "-")
+
+    def test_persian_toc_and_cross_references_resolve(self):
+        text = (REPO / "docs" / "INSTALL-FA.md").read_text(encoding="utf-8")
+        anchors = {
+            self.github_slug(line.lstrip("#").strip())
+            for line in text.splitlines()
+            if line.startswith("#")
+        }
+        links = re.findall(r"\]\(#([^)]+)\)", text)
+        self.assertTrue(links, "no internal links found")
+        for target in links:
+            with self.subTest(target=target):
+                self.assertIn(target, anchors)
+
+
+class LineEndingConfig(unittest.TestCase):
+    def test_gitattributes_pins_lf_and_binary_assets(self):
+        path = REPO / ".gitattributes"
+        self.assertTrue(path.exists(), ".gitattributes is missing")
+        text = path.read_text(encoding="utf-8")
+        self.assertIn("* text=auto eol=lf", text)
+        self.assertIn("*.sh text eol=lf", text)
+        for ext in ("*.gif", "*.png", "*.jpg", "*.jpeg", "*.ico"):
+            self.assertIn(f"{ext} binary", text)
+
+    def test_shell_scripts_are_stored_with_lf_line_endings(self):
+        scripts = sorted(REPO.rglob("*.sh"))
+        self.assertTrue(scripts, "no shell scripts found")
+        for script in scripts:
+            with self.subTest(script=script.relative_to(REPO)):
+                self.assertNotIn(b"\r\n", script.read_bytes())
 
 
 class DocumentationAgreesWithTheTests(unittest.TestCase):

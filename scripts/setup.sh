@@ -29,7 +29,7 @@ Inspects the host, configures stack/.env, tests connectivity, and generates cred
 
 Options:
   --accept-tos             Acknowledge & accept Cloudflare WARP Terms of Service
-  --ipv6 <prefix|auto>     Set or auto-detect host global routed IPv6 /64 prefix
+  --ipv6 <prefix|auto>     Set or auto-detect host global routed IPv6 prefix (/64 or shorter)
   --generate-keys          Generate random secure server API key and WebUI password
   --key <apikey>           Set explicit server API key
   --port <port>            Set custom API listen port (default: 8080)
@@ -112,21 +112,29 @@ validate_ipv6_prefix() {
     [[ "$value" =~ ^[0-9A-Fa-f:]+/[0-9]{1,3}$ ]] || return 1
     addr="${value%/*}"
     plen="${value##*/}"
-    (( 10#$plen >= 1 && 10#$plen <= 128 )) || return 1
+    (( 10#$plen >= 1 && 10#$plen <= 64 )) || return 1
     validate_ipv6_address "$addr"
 }
 
 normalize_ipv6_prefix() {
-    # Expand an IPv6 address (including compressed forms such as
-    # "2001:db8::1") and return the first /64 as h1:h2:h3:h4::/64.
-    local value="$1" addr left right
-    addr="${value%%/*}"
+    # Expand an IPv6 address, mask it to its own prefix length (up to /64) and
+    # return the canonical network prefix. With "narrow" as the second argument,
+    # an auto-detected host address whose own prefix is longer than /64 is
+    # narrowed to its /64 network (the caller warns before asking for this).
+    local value="$1" narrow="${2:-0}" addr plen
+    [[ "$value" =~ ^[0-9A-Fa-f:]+/[0-9]{1,3}$ ]] || return 1
+    addr="${value%/*}"
+    plen=$(( 10#${value##*/} ))
     validate_ipv6_address "$addr" || return 1
+    if (( plen > 64 )); then
+        [ "$narrow" = "1" ] || return 1
+        plen=64
+    fi
+    (( plen >= 1 )) || return 1
     local -a groups=() right_groups=()
     local IFS=':'
     if [[ "$addr" == *::* ]]; then
-        left="${addr%%::*}"
-        right="${addr#*::}"
+        local left="${addr%%::*}" right="${addr#*::}"
         if [ -n "$left" ]; then
             read -r -a groups <<< "$left"
         fi
@@ -147,15 +155,22 @@ normalize_ipv6_prefix() {
         read -r -a groups <<< "$addr"
     fi
     (( ${#groups[@]} == 8 )) || return 1
-    local first4=() part num
+    local part
     for part in "${groups[@]}"; do
         [[ "$part" =~ ^[0-9A-Fa-f]{1,4}$ ]] || return 1
     done
-    for part in "${groups[0]}" "${groups[1]}" "${groups[2]}" "${groups[3]}"; do
-        num=$(( 16#$part ))
-        first4+=("$(printf '%x' "$num")")
+    local full=$(( plen / 16 )) rem=$(( plen % 16 )) out="" i num
+    for ((i = 0; i < full; i++)); do
+        num=$(( 16#${groups[$i]} ))
+        out+="$(printf '%x' "$num"):"
     done
-    printf '%s:%s:%s:%s::/64' "${first4[0]}" "${first4[1]}" "${first4[2]}" "${first4[3]}"
+    if (( rem > 0 )); then
+        num=$(( 16#${groups[$full]} ))
+        num=$(( num & ((0xffff << (16 - rem)) & 0xffff) ))
+        out+="$(printf '%x' "$num"):"
+    fi
+    out="${out%:}"
+    printf '%s::/%d' "$out" "$plen"
 }
 
 validate_key() {
@@ -280,7 +295,7 @@ if [ -n "$OPT_WEBUI_PORT" ]; then validate_port "--webui-port" "$OPT_WEBUI_PORT"
 if [ -n "$OPT_POOL_SIZE" ]; then validate_pool_size "$OPT_POOL_SIZE"; fi
 if [ "$OPT_KEY_SET" = "1" ]; then validate_key "$OPT_KEY"; fi
 if [ -n "$OPT_IPV6" ] && [ "$OPT_IPV6" != "auto" ]; then
-    validate_ipv6_prefix "$OPT_IPV6" || die "--ipv6 must be 'auto' or an IPv6 prefix such as 2001:db8:1234:5678::/64 (got '$OPT_IPV6')"
+    validate_ipv6_prefix "$OPT_IPV6" || die "--ipv6 must be 'auto' or an IPv6 prefix of /64 or shorter such as 2001:db8:1234:5678::/64 (got '$OPT_IPV6')"
 fi
 
 printf "\033[1m=== opencode-unlimited-proxy setup wizard ===\033[0m\n\n"
@@ -322,7 +337,11 @@ if [ "$WRITE_ENV" = "1" ]; then
     if [ "$OS" = "Linux" ] && command -v ip >/dev/null 2>&1; then
         RAW_IPV6="$(ip -6 addr show scope global 2>/dev/null | grep -oE '[0-9a-fA-F:]+/[0-9]+' | head -n 1 || true)"
         if [ -n "$RAW_IPV6" ]; then
-            DETECTED_IPV6="$(normalize_ipv6_prefix "$RAW_IPV6" || true)"
+            RAW_PLEN="${RAW_IPV6##*/}"
+            if [[ "$RAW_PLEN" =~ ^[0-9]+$ ]] && (( 10#$RAW_PLEN > 64 )); then
+                warn "Detected IPv6 address '$RAW_IPV6' has a prefix longer than /64; using its /64 network prefix for WARP."
+            fi
+            DETECTED_IPV6="$(normalize_ipv6_prefix "$RAW_IPV6" 1 || true)"
             if [ -n "$DETECTED_IPV6" ]; then
                 info "Detected global routed IPv6 prefix: $DETECTED_IPV6"
             else
@@ -341,8 +360,8 @@ if [ "$WRITE_ENV" = "1" ]; then
             warn "No global routed IPv6 prefix detected; leaving WARP_SOURCE_IPV6 empty."
         fi
     elif [ -n "$OPT_IPV6" ]; then
-        # Normalize explicit addresses/compressed forms to the /64 prefix the
-        # engine binds source addresses from, exactly as auto-detection does.
+        # Preserve the prefix length (up to /64) instead of silently narrowing
+        # a shorter routed prefix to its first /64.
         FINAL_IPV6="$(normalize_ipv6_prefix "$OPT_IPV6" || true)"
         [ -n "$FINAL_IPV6" ] || die "--ipv6 is not a valid IPv6 prefix: '$OPT_IPV6'"
     elif [ -t 0 ] && [ -n "$DETECTED_IPV6" ]; then

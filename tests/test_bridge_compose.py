@@ -107,12 +107,33 @@ class BridgeModeSeeding(unittest.TestCase):
     def test_bridge_config_init_validates_env_values_before_sed(self):
         text = BRIDGE.read_text(encoding="utf-8")
         for marker in (
-            "check_text OPENCODE2API_SERVER_KEYS",
+            "check_controls OPENCODE2API_SERVER_KEYS",
+            "normalize_server_keys",
             "check_text WEBUI_USERNAME",
             "check_text WEBUI_PASSWORD",
             "*[[:cntrl:]]*",
+            "proxyfile=",
+            "./:/host-stack:ro",
         ):
             self.assertIn(marker, text)
+
+    def test_bridge_and_generator_share_config_init_helpers(self):
+        text = BRIDGE.read_text(encoding="utf-8")
+        generated = [
+            ("default", gc.compose(3, 18090, 86400)),
+            ("engine-warp", gc.compose_engine_warp()),
+        ]
+        for name, fn in (
+            ("guards", gc._config_init_guards),
+            ("server-keys", gc._config_init_server_keys),
+            ("proxyfile", gc._config_init_proxyfile),
+        ):
+            lines: list[str] = []
+            fn(lines.append)
+            snippet = "\n".join(lines)
+            self.assertIn(snippet, text, f"bridge compose drifted from generator {name}")
+            for mode, compose in generated:
+                self.assertIn(snippet, compose, f"{mode} compose missing generator {name}")
 
 
 if __name__ == "__main__":

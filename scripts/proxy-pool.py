@@ -23,6 +23,7 @@ import logging
 import math
 import os
 import pathlib
+import re
 import sys
 import time
 import urllib.error
@@ -31,6 +32,53 @@ import urllib.request
 log = logging.getLogger("proxy-pool")
 UPSTREAM_TEST_URL = "https://opencode.ai/inference"
 DEFAULT_TIMEOUT = 10.0
+
+
+def _split_proxy_authority(proxy: str) -> tuple[str, str, str]:
+    """Split a proxy entry into (scheme://, authority, path/query/fragment)."""
+    raw = proxy.strip()
+    if "://" in raw:
+        scheme, sep, rest = raw.partition("://")
+        prefix = f"{scheme}{sep}"
+    else:
+        prefix, rest = "", raw
+    end = len(rest)
+    for marker in ("/", "?", "#"):
+        idx = rest.find(marker)
+        if idx != -1:
+            end = min(end, idx)
+    return prefix, rest[:end], rest[end:]
+
+
+def redact_proxy_url(proxy: str) -> str:
+    """Hide proxy credentials before writing a URL to output or logs."""
+    prefix, authority, tail = _split_proxy_authority(proxy)
+    if "@" in authority:
+        authority = "***@" + authority.rsplit("@", 1)[1]
+    if "?" in tail:
+        before_query, _, after_query = tail.partition("?")
+        fragment = ""
+        if "#" in after_query:
+            _, _, frag = after_query.partition("#")
+            fragment = f"#{frag}"
+        tail = f"{before_query}?***{fragment}"
+    return prefix + authority + tail
+
+
+def _redact_note(note: str, proxy: str) -> str:
+    """Keep credentials and query tokens from leaking through an error message."""
+    raw = proxy.strip()
+    if raw:
+        note = note.replace(raw, redact_proxy_url(raw))
+    _, authority, _ = _split_proxy_authority(raw)
+    if "@" in authority:
+        userinfo = authority.rsplit("@", 1)[0]
+        if userinfo:
+            note = note.replace(userinfo, "***")
+    # Also mask credentials/tokens in any other proxy URL mentioned by an error.
+    note = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://)([^/\s?#@]+)@", r"\1***@", note)
+    note = re.sub(r"([A-Za-z][A-Za-z0-9+.-]*://[^\s?#]+)\?[^\s#]*", r"\1?***", note)
+    return note
 
 
 def check_proxy(proxy_url: str, timeout: float = DEFAULT_TIMEOUT) -> tuple[bool, float, str]:
@@ -137,8 +185,8 @@ def main() -> int:
 
     if args.test:
         ok, lat, note = check_proxy(args.test, timeout=args.timeout)
-        print(f"Proxy:   {args.test}")
-        print(f"Status:  {'PASS' if ok else 'FAIL'} ({note})")
+        print(f"Proxy:   {redact_proxy_url(args.test)}")
+        print(f"Status:  {'PASS' if ok else 'FAIL'} ({_redact_note(note, args.test)})")
         print(f"Latency: {lat * 1000:.1f}ms")
         return 0 if ok else 1
 
@@ -162,7 +210,10 @@ def main() -> int:
     working = [p for p, ok, lat, note in tested if ok]
     for proxy, ok, lat, note in tested:
         status_tag = "\033[32mPASS\033[0m" if ok else "\033[31mFAIL\033[0m"
-        print(f"[{status_tag}] {proxy} ({lat * 1000:.0f}ms) - {note}")
+        print(
+            f"[{status_tag}] {redact_proxy_url(proxy)} ({lat * 1000:.0f}ms) "
+            f"- {_redact_note(note, proxy)}"
+        )
 
     print(f"\nResult: {len(working)}/{len(proxies)} proxies functional.")
 
@@ -187,7 +238,7 @@ def main() -> int:
         cfg.setdefault("warp", {})["enabled"] = False
         cfg["proxies"] = working
         cfg_path.write_text(json.dumps(cfg, indent=2) + "\n", encoding="utf-8")
-        print(f"Updated {cfg_path}: warp.enabled=false, proxies={cfg['proxies']}")
+        print(f"Updated {cfg_path}: warp.enabled=false, proxies={len(working)} entries")
 
     return 0 if working else 1
 

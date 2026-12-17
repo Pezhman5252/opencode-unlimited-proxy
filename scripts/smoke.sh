@@ -55,8 +55,8 @@ valid_port() {
 ENV_API_KEY="$(strip_shell_quotes "$(read_env_value OPENCODE2API_SERVER_KEYS || true)")"
 case "$ENV_API_KEY" in
   \[*)
-    # config-init expects a JSON array in OPENCODE2API_SERVER_KEYS; use its
-    # first entry for the smoke request.
+    # config-init accepts either one key or a JSON array in
+    # OPENCODE2API_SERVER_KEYS; use the first entry for the smoke request.
     ENV_API_KEY="$(printf '%s' "$ENV_API_KEY" | grep -oE '"[^"]*"' | head -n 1 | tr -d '"')"
     ;;
 esac

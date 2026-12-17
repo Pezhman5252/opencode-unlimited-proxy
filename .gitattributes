@@ -1,0 +1,13 @@
+# Keep text files LF on every platform. Without this, Windows checkouts with
+# core.autocrlf=true turn shell scripts CRLF and break their shebangs/tests.
+* text=auto eol=lf
+
+# Shell scripts must stay LF on every platform.
+*.sh text eol=lf
+
+# Binary assets
+*.gif binary
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary

@@ -119,6 +119,106 @@ class CheckProxyLogic(unittest.TestCase):
             self.assertIn("Connection refused", note)
 
 
+class Redaction(unittest.TestCase):
+    def test_redact_proxy_url_hides_userinfo_query_and_keeps_shape(self):
+        cases = {
+            "http://user:pass@proxy.example:8080/path?token=abc#frag":
+                "http://***@proxy.example:8080/path?***#frag",
+            "socks5h://user@host:1080":
+                "socks5h://***@host:1080",
+            "http://host:8080/path":
+                "http://host:8080/path",
+            "http://host:8080/path?token=secret#frag":
+                "http://host:8080/path?***#frag",
+            "http://host:8080?token=abc":
+                "http://host:8080?***",
+            "http://user:p@ss@host:8080":
+                "http://***@host:8080",
+            "  http://user:pass@host:8080  ":
+                "http://***@host:8080",
+            "user:pass@host:8080":
+                "***@host:8080",
+        }
+        for raw, expected in cases.items():
+            with self.subTest(raw=raw):
+                self.assertEqual(pp.redact_proxy_url(raw), expected)
+
+    def test_redact_note_masks_raw_and_secondary_urls(self):
+        proxy = "http://alice:hunter2@proxy.example:8080/?token=topsecret"
+        note = (
+            f"failed via {proxy}; retry http://bob:swordfish@other.example:3128/"
+            "?api=alsosecret and userinfo alice:hunter2"
+        )
+        redacted = pp._redact_note(note, proxy)
+        for secret in ("alice", "hunter2", "topsecret", "bob", "swordfish", "alsosecret"):
+            self.assertNotIn(secret, redacted)
+        self.assertIn("http://***@proxy.example:8080/?***", redacted)
+        self.assertIn("http://***@other.example:3128/?***", redacted)
+
+
+class MainRedactsOutput(unittest.TestCase):
+    def test_single_test_output_hides_credentials(self):
+        proxy = "http://alice:hunter2@proxy.example:8080/path?token=topsecret"
+        out = io.StringIO()
+        with mock.patch.object(pp, "check_proxy", return_value=(False, 0.1, f"boom {proxy}")), \
+             mock.patch.object(pp.sys, "argv", ["proxy-pool.py", "--test", proxy]), \
+             redirect_stdout(out):
+            rc = pp.main()
+        self.assertEqual(rc, 1)
+        output = out.getvalue()
+        for secret in ("alice", "hunter2", "topsecret"):
+            self.assertNotIn(secret, output)
+        self.assertIn("http://***@proxy.example:8080/path?***", output)
+
+    def test_pool_results_hide_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            proxy_file = pathlib.Path(tmp) / "proxies.txt"
+            proxy = "http://alice:hunter2@proxy.example:8080/path?token=topsecret"
+            proxy_file.write_text(proxy + "\n", encoding="utf-8")
+            tested = [(proxy, False, 0.1, f"dial failed for {proxy}")]
+            out = io.StringIO()
+            with mock.patch.object(pp, "test_proxies_concurrently", return_value=tested), \
+                 mock.patch.object(pp.sys, "argv", ["proxy-pool.py", "--file", str(proxy_file)]), \
+                 redirect_stdout(out):
+                rc = pp.main()
+            self.assertEqual(rc, 1)
+            output = out.getvalue()
+            for secret in ("alice", "hunter2", "topsecret"):
+                self.assertNotIn(secret, output)
+            self.assertIn("http://***@proxy.example:8080/path?***", output)
+
+    def test_update_config_summary_hides_proxy_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            scripts = root / "scripts"
+            stack = root / "stack"
+            scripts.mkdir()
+            stack.mkdir()
+            cfg = stack / "config.json"
+            cfg.write_text(json.dumps({"warp": {"enabled": True}, "proxies": ["direct"]}),
+                           encoding="utf-8")
+            proxy_file = root / "proxies.txt"
+            proxy = "http://alice:hunter2@proxy.example:8080/path?token=topsecret"
+            proxy_file.write_text(proxy + "\n", encoding="utf-8")
+            tested = [(proxy, True, 0.1, "HTTP 200")]
+            out = io.StringIO()
+            fake_module = scripts / "proxy-pool.py"
+            with mock.patch.object(pp, "__file__", str(fake_module)), \
+                 mock.patch.object(pp, "test_proxies_concurrently", return_value=tested), \
+                 mock.patch.object(pp.sys, "argv", [
+                     "proxy-pool.py", "--file", str(proxy_file), "--update-config",
+                 ]), redirect_stdout(out):
+                rc = pp.main()
+            self.assertEqual(rc, 0)
+            output = out.getvalue()
+            for secret in ("alice", "hunter2", "topsecret"):
+                self.assertNotIn(secret, output)
+            self.assertIn("proxies=1 entries", output)
+            written = json.loads(cfg.read_text(encoding="utf-8"))
+            self.assertFalse(written["warp"]["enabled"])
+            self.assertEqual(written["proxies"], [proxy])
+
+
 class MainValidationAndConfigWrites(unittest.TestCase):
     def test_type_only_free_usage_limit_error_is_quota(self):
         fake_err = urllib.error.HTTPError(

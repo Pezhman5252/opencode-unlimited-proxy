@@ -14,6 +14,7 @@ import io
 import json
 import os
 import pathlib
+import shlex
 import shutil
 import subprocess
 import sys
@@ -169,6 +170,10 @@ class ComposeOutput(unittest.TestCase):
     def test_engine_waits_for_proxy_health(self):
         self.assertIn("tinyproxy-a:\n        condition: service_healthy", self.text)
 
+    def test_config_init_receives_ro_stack_mount_for_proxyfile(self):
+        self.assertIn("./:/host-stack:ro", self.text)
+        self.assertIn("proxyfile=", self.text)
+
 
 class EngineWarpCompose(unittest.TestCase):
     """The engine-managed mode keeps only config-init and the engine."""
@@ -204,6 +209,10 @@ class EngineWarpCompose(unittest.TestCase):
     def test_config_init_disables_selinux_label(self):
         self.assertIn("security_opt:\n      - label:disable", self.text)
 
+    def test_config_init_receives_ro_stack_mount_for_proxyfile(self):
+        self.assertIn("./:/host-stack:ro", self.text)
+        self.assertIn("proxyfile=", self.text)
+
 
 class CommittedArtefactsAreInSync(unittest.TestCase):
     """The committed docker-compose.yml must be what the generator produces.
@@ -235,8 +244,7 @@ class CommittedArtefactsAreInSync(unittest.TestCase):
     def test_config_proxies_match_the_compose_ports(self):
         cfg = json.loads((STACK / "config.json").read_text())
         if gc.engine_warp_enabled(cfg):
-            self.assertEqual(cfg["proxies"], ["direct"])
-            return
+            self.skipTest("engine-managed WARP has no generated local proxy ports")
         self.assertEqual(cfg["proxies"], gc.proxies(gc.resolve_base_port(None, cfg["proxies"]),
                                                      gc.resolve_node_count(None, cfg["proxies"])))
 
@@ -275,6 +283,41 @@ class MainWritesBothArtefacts(unittest.TestCase):
             compose = (stack / "docker-compose.yml").read_text()
             self.assertIn("opencode-engine:", compose)
             self.assertNotIn("alztrk-warp-", compose)
+            self.assertIn("./:/host-stack:ro", compose)
+
+    def test_engine_warp_mode_preserves_custom_proxies_and_proxyfile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = pathlib.Path(tmp)
+            original = json.dumps({
+                "warp": {"enabled": True},
+                "proxies": ["socks5h://user:secret@192.0.2.10:1080"],
+                "proxyfile": "proxies.txt",
+            }, indent=2) + "\n"
+            cfg_path = stack / "config.json"
+            cfg_path.write_text(original)
+            argv = ["generate-compose.py"]
+            out = io.StringIO()
+            with mock.patch.object(gc, "STACK", stack), \
+                 mock.patch.object(sys, "argv", argv), \
+                 redirect_stdout(out):
+                gc.main()
+            self.assertEqual(cfg_path.read_text(), original)
+            self.assertIn("preserved", out.getvalue())
+            for secret in ("user", "secret", "192.0.2.10"):
+                self.assertNotIn(secret, out.getvalue())
+
+    def test_engine_warp_mode_preserves_original_line_endings(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            stack = pathlib.Path(tmp)
+            original = b'{\r\n  "warp": {"enabled": true},\r\n  "proxies": ["direct"]\r\n}\r\n'
+            (stack / "config.json").write_bytes(original)
+            argv = ["generate-compose.py"]
+            with mock.patch.object(gc, "STACK", stack), mock.patch.object(sys, "argv", argv):
+                with redirect_stdout(io.StringIO()):
+                    gc.main()
+            self.assertEqual((stack / "config.json").read_bytes(), original)
+            compose_bytes = (stack / "docker-compose.yml").read_bytes()
+            self.assertNotIn(b"\r\n", compose_bytes)
 
     def test_legacy_direct_pool_can_be_resized(self):
         # Shipped config has warp.enabled=false + proxies:["direct"]; running
@@ -301,12 +344,15 @@ class MainWritesBothArtefacts(unittest.TestCase):
 
     def test_config_init_validates_env_values_before_sed(self):
         text = gc.compose(3, 18090, 86400)
-        self.assertIn("check_text OPENCODE2API_SERVER_KEYS", text)
+        self.assertIn("check_controls OPENCODE2API_SERVER_KEYS", text)
+        self.assertIn("normalize_server_keys", text)
         self.assertIn("check_text WEBUI_USERNAME", text)
         self.assertIn("check_text WEBUI_PASSWORD", text)
         self.assertIn("check_port LISTEN_PORT", text)
         self.assertIn("check_port WEBUI_PORT", text)
         self.assertIn("check_pool_size", gc.compose_engine_warp())
+        self.assertIn("normalize_server_keys", gc.compose_engine_warp())
+        self.assertIn("check_controls OPENCODE2API_SERVER_KEYS", gc.compose_engine_warp())
 
     @unittest.skipUnless(shutil.which("sh"), "sh is not available")
     def test_config_init_guards_reject_unsafe_values_and_long_numbers(self):
@@ -345,16 +391,260 @@ class MainWritesBothArtefacts(unittest.TestCase):
                 self.assertEqual(result.returncode == 0, expected == 0, result.stderr)
 
     def test_engine_warp_mode_rejects_external_pool_flags(self):
+        for extra in (["--nodes", "4"], ["--base-port", "19090"]):
+            with self.subTest(extra=extra):
+                with tempfile.TemporaryDirectory() as tmp:
+                    stack = pathlib.Path(tmp)
+                    (stack / "config.json").write_text(json.dumps({
+                        "warp": {"enabled": True},
+                        "proxies": ["direct"],
+                    }))
+                    argv = ["generate-compose.py", *extra]
+                    with mock.patch.object(gc, "STACK", stack), mock.patch.object(sys, "argv", argv):
+                        with self.assertRaises(SystemExit):
+                            gc.main()
+                    self.assertFalse((stack / "docker-compose.yml").exists())
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("awk"), "sh and awk are required")
+class ConfigInitServerKeys(unittest.TestCase):
+    """The generated config-init snippet accepts one key or a JSON array."""
+
+    def run_keys(self, env_value: str, config_text: str):
         with tempfile.TemporaryDirectory() as tmp:
-            stack = pathlib.Path(tmp)
-            (stack / "config.json").write_text(json.dumps({
-                "warp": {"enabled": True},
-                "proxies": ["direct"],
-            }))
-            argv = ["generate-compose.py", "--nodes", "4"]
-            with mock.patch.object(gc, "STACK", stack), mock.patch.object(sys, "argv", argv):
-                with self.assertRaises(SystemExit):
-                    gc.main()
+            root = pathlib.Path(tmp)
+            cfg = root / "config.json"
+            tmp_cfg = root / "config.json.tmp"
+            cfg.write_bytes(config_text.encode("utf-8"))
+            lines: list[str] = []
+            gc._config_init_guards(lines.append)
+            gc._config_init_server_keys(lines.append)
+            script = "\n".join(lines).replace("$$", "$")
+            script = script.replace("/tmp/config.json.tmp", shlex.quote(tmp_cfg.as_posix()))
+            script = script.replace("/tmp/config.json", shlex.quote(cfg.as_posix()))
+            result = subprocess.run(
+                ["sh", "-c", script],
+                capture_output=True,
+                text=True,
+                timeout=20,
+                env=dict(os.environ, OPENCODE2API_SERVER_KEYS=env_value),
+                check=False,
+            )
+            return result, cfg.read_bytes()
+
+    def valid_configs(self):
+        body = {
+            "listen": "127.0.0.1:8080",
+            "server_keys": ["local-test-key"],
+            "webui": {"enabled": True},
+        }
+        pretty = json.dumps(body, indent=2) + "\n"
+        # The key is the last field, so no trailing comma follows the array.
+        last = {'webui': {"enabled": True}, "listen": "127.0.0.1:8080", "server_keys": ["local-test-key"]}
+        return {
+            "pretty": pretty,
+            "pretty_no_trailing_comma": json.dumps(last, indent=2) + "\n",
+            "pretty_crlf": pretty.replace("\n", "\r\n"),
+            "compact": json.dumps(body) + "\n",
+            "compact_no_trailing_comma": json.dumps(last) + "\n",
+        }
+
+    def assert_replaced(self, env_value, config_text, expected):
+        result, output = self.run_keys(env_value, config_text)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        parsed = json.loads(output.decode("utf-8"))
+        self.assertEqual(parsed["server_keys"], expected)
+        self.assertEqual(parsed["listen"], "127.0.0.1:8080")
+        self.assertEqual(parsed["webui"], {"enabled": True})
+
+    def test_scalar_key_replaces_server_keys_in_all_layouts(self):
+        for name, config in self.valid_configs().items():
+            with self.subTest(layout=name):
+                self.assert_replaced("  sk-scalar.key_1  ", config, ["sk-scalar.key_1"])
+
+    def test_json_array_keys_replace_server_keys_in_all_layouts(self):
+        for name, config in self.valid_configs().items():
+            with self.subTest(layout=name):
+                self.assert_replaced(
+                    ' [ "sk-one", "sk-two" ] ',
+                    config,
+                    ["sk-one", "sk-two"],
+                )
+
+    def test_array_values_may_contain_safe_shell_and_json_punctuation(self):
+        result, output = self.run_keys('["key$1", "key\'2", "key]3"]', self.valid_configs()["pretty"])
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(output.decode("utf-8"))["server_keys"],
+                         ["key$1", "key'2", "key]3"])
+
+    def test_empty_env_leaves_config_unchanged(self):
+        original = self.valid_configs()["pretty"]
+        result, output = self.run_keys("", original)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(output, original.encode("utf-8"))
+
+    def test_rejects_unsafe_scalars_and_malformed_arrays_without_changing_config(self):
+        original = self.valid_configs()["pretty"]
+        cases = {
+            'sk-"quoted': "cannot substitute safely",
+            "sk\\backslash": "cannot substitute safely",
+            "sk&ersand": "cannot substitute safely",
+            "sk|pipe": "cannot substitute safely",
+            "sk-tab\tkey": "control character",
+            "sk-newline\nkey": "control character",
+            "[]": "at least one key",
+            '["only",]': "quoted key after comma",
+            '["a" "b"]': "expected comma or closing ]",
+            '["a", 42]': "quoted key after comma",
+            '["unterminated': "string is not closed",
+            '["a"': "missing closing ]",
+            '["a\\b"]': "backslash escapes are not supported",
+            '["a&b"]': "cannot substitute safely",
+            '[""]': "empty key",
+            "['single']": "double-quoted strings",
+            '["a"] trailing': "trailing characters after ]",
+        }
+        for value, expected in cases.items():
+            with self.subTest(value=value):
+                result, output = self.run_keys(value, original)
+                self.assertNotEqual(result.returncode, 0, result.stdout)
+                self.assertEqual(output, original.encode("utf-8"))
+                self.assertIn(expected, result.stderr)
+
+    def test_rejects_config_without_an_array_server_keys_field(self):
+        for config in (
+            '{"listen": "127.0.0.1:8080"}\n',
+            '{"server_keys": "local-test-key"}\n',
+        ):
+            with self.subTest(config=config):
+                result, output = self.run_keys("sk-test", config)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(output, config.encode("utf-8"))
+
+
+@unittest.skipUnless(shutil.which("sh") and shutil.which("awk"), "sh and awk are required")
+class ConfigInitProxyfile(unittest.TestCase):
+    """config-init validates and seeds a configured stack-relative proxy file."""
+
+    def run_proxyfile(self, proxyfile_name, create=True):
+        root = pathlib.Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        host = root / "host-stack"
+        vol = root / "vol"
+        host.mkdir()
+        vol.mkdir()
+        seed = root / "seed.json"
+        seed.write_text(json.dumps({"proxyfile": proxyfile_name}), encoding="utf-8")
+        target = host / proxyfile_name
+        if create and not pathlib.PurePosixPath(proxyfile_name).is_absolute() and ".." not in proxyfile_name:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text("http://127.0.0.1:3128\n", encoding="utf-8")
+        lines: list[str] = []
+        gc._config_init_guards(lines.append)
+        gc._config_init_proxyfile(lines.append)
+        script = "\n".join(lines).replace("$$", "$")
+        script = script.replace("/seed.json", shlex.quote(seed.as_posix()))
+        script = script.replace('"/host-stack/', '"' + host.as_posix() + "/")
+        script = script.replace('"/vol/', '"' + vol.as_posix() + "/")
+        # Stub install's ownership flags so the test does not require root.
+        stub = 'install() { cat "$7" > "$8"; }\n'
+        script = stub + script
+        result = subprocess.run(
+            ["sh", "-c", script],
+            capture_output=True,
+            text=True,
+            timeout=20,
+            check=False,
+        )
+        copied = vol / proxyfile_name
+        return result, copied, vol
+
+    def test_copies_configured_file_into_engine_volume(self):
+        result, copied, vol = self.run_proxyfile("proxies.txt")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(copied.read_text(encoding="utf-8"), "http://127.0.0.1:3128\n")
+        self.assertTrue(copied.is_file())
+        self.assertEqual([p.name for p in vol.iterdir()], ["proxies.txt"])
+
+    def test_copies_into_nested_relative_directory(self):
+        result, copied, _ = self.run_proxyfile("lists/proxies.txt")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(copied.read_text(encoding="utf-8"), "http://127.0.0.1:3128\n")
+
+    def test_rejects_unsafe_paths_and_missing_files(self):
+        bad_names = {
+            "/etc/passwd": "relative path",
+            "../outside.txt": "relative path",
+            "sub/../proxies.txt": "relative path",
+            "config.json": "config.json",
+            "sub/config.json": "config.json",
+            ".env": ".env",
+            "sub/.env": ".env",
+            ".env.local": ".env",
+            "sub/.env.local": ".env",
+            ".envrc": ".env",
+            "sub/.envrc": ".env",
+            "proxies file.txt": "may contain only",
+            "proxies;rm.txt": "may contain only",
+        }
+        for name, expected in bad_names.items():
+            with self.subTest(path=name):
+                result, _, vol = self.run_proxyfile(name, create=False)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn(expected, result.stderr)
+                self.assertEqual(list(vol.rglob("*")), [])
+
+        result, _, vol = self.run_proxyfile("missing.txt", create=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("was not found", result.stderr)
+        self.assertEqual(list(vol.rglob("*")), [])
+
+    def test_rejects_a_symlinked_proxyfile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = pathlib.Path(tmp)
+            host = root / "host-stack"
+            vol = root / "vol"
+            host.mkdir()
+            vol.mkdir()
+            real = root / "real.txt"
+            real.write_text("http://127.0.0.1:3128\n", encoding="utf-8")
+            try:
+                (host / "proxies.txt").symlink_to(real)
+            except OSError as exc:
+                self.skipTest(f"cannot create symlinks here: {exc}")
+            seed = root / "seed.json"
+            seed.write_text(json.dumps({"proxyfile": "proxies.txt"}), encoding="utf-8")
+            lines: list[str] = []
+            gc._config_init_guards(lines.append)
+            gc._config_init_proxyfile(lines.append)
+            script = "\n".join(lines).replace("$$", "$")
+            script = script.replace("/seed.json", shlex.quote(seed.as_posix()))
+            script = script.replace('"/host-stack/', '"' + host.as_posix() + "/")
+            script = script.replace('"/vol/', '"' + vol.as_posix() + "/")
+            script = 'install() { cat "$7" > "$8"; }\n' + script
+            result = subprocess.run(["sh", "-c", script], capture_output=True, text=True, timeout=20)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("not a regular file", result.stderr)
+            self.assertFalse((vol / "proxies.txt").exists())
+
+
+@unittest.skipUnless(shutil.which("sh"), "sh is not available")
+class ConfigInitGuards(unittest.TestCase):
+    def test_guard_helper_rejects_control_characters_for_all_fields(self):
+        lines: list[str] = []
+        gc._config_init_guards(lines.append)
+        base = textwrap.dedent("\n".join(lines)).replace("$$", "$")
+        for value in ("ok", "line1\nline2", "tab\there", "cr\rhere"):
+            with self.subTest(value=value):
+                result = subprocess.run(
+                    [shutil.which("sh"), "-c", base + '\ncheck_controls TEST "$V"'],
+                    capture_output=True,
+                    text=True,
+                    env=dict(os.environ, V=value),
+                    timeout=20,
+                    check=False,
+                )
+                self.assertEqual(result.returncode == 0, value == "ok", result.stderr)
 
 
 if __name__ == "__main__":

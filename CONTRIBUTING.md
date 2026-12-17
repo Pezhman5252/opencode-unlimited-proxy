@@ -7,7 +7,7 @@ works".
 ## Run the checks
 
 ```bash
-python3 -m unittest discover -s tests -v   # 187 tests, stdlib only, no Docker
+python3 -m unittest discover -s tests -v   # 216 tests, stdlib only, no Docker
 ./scripts/smoke.sh                         # needs the stack running
 ```
 
