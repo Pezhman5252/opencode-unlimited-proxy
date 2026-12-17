@@ -336,6 +336,30 @@ uses Python's standard HTTP proxy support, so it validates `http://` and
 entries in `proxies` (verified with a live SOCKS5 proxy), but `proxy-pool.py`
 will not validate them; add those directly to `stack/config.json`.
 
+**Proxy stability and retries.** Each static entry in `proxies` is tried once
+per request (up to `performance.max_anonymous_exits`, default `8`).
+`retry.max_attempts` adds retries for keyed tiers and provider-managed rotating
+`#pool` endpoints, not for a single static proxy: one flaky proxy means no
+failover and one transport interruption becomes `502 all upstream attempts
+failed` (engine log `...: EOF`) or `504 upstream request timed out` (log
+`context deadline exceeded`). `/healthz` reports `proxies.unhealthy` and the
+engine logs `proxy became unavailable`; a LAN proxy on another device that
+sleeps, changes IP, or has packet loss is a common cause. Test reachability
+from inside the engine container, not just from the host:
+
+```bash
+docker exec ofu-engine-bridge nc -z -w 5 <proxy-host> <proxy-port>   # bridge mode
+docker exec ofu-engine nc -z -w 5 <proxy-host> <proxy-port>          # Linux default
+```
+
+`0` means the container can open a TCP connection to the proxy; a timeout or
+`1` points at the proxy/network path. Prefer a stable proxy on the same host or
+Docker network; to get failover, configure multiple stable entries (or `direct`
+as well when container NAT egress is acceptable — it uses its own single IPv4
+quota block, and on Docker Desktop it does not inherit host VPN/Proxifier
+rules). Do not tag a plain single SOCKS/HTTP proxy with `#pool`; that marker is
+only for endpoints whose provider rotates egress per connection.
+
 **Bridge mode (no WARP).** For Docker Desktop, Kubernetes, or any host where
 `network_mode: host` is unavailable or unwanted:
 
@@ -685,6 +709,8 @@ failing after the configured retries.
 |---|---|
 | `proxyconnect tcp: dial tcp 127.0.0.1:1809x: connect: connection refused` | Legacy external pool only: that node's proxy is down. `docker compose ps`, then `docker compose up -d tinyproxy-a`. |
 | `no healthy anonymous proxies available` | Legacy external pool only: every node failed its health check. Check WARP registration with `docker logs ofu-warp-a`. |
+| `502 all upstream attempts failed` (log `...: EOF`) or `504 upstream request timed out` / `context deadline exceeded` with a custom/SOCKS proxy | The proxy path stalled or dropped before upstream headers. Check `/healthz` for `proxies.unhealthy`, engine logs for `proxy became unavailable` or `dial tcp <proxy>: i/o timeout`, and TCP reachability from inside the container (`docker exec ofu-engine-bridge nc -z -w 5 <proxy-host> <proxy-port>`, or `ofu-engine` on Linux). A single static proxy gets one attempt per request and does not use `retry.max_attempts`; fix the proxy host/network or add multiple stable entries. Host apps using direct/VPN/Proxifier do not share the container's proxy route. |
+| `/healthz` shows `degraded` with `model_catalog_stale` (`models.stale: true`) while proxies are healthy | The periodic catalog refresh failed and the cached list is older than `stale_after_seconds` (600). Existing exposed models still route; check engine logs for `model catalog refresh failed` or `OpenCode capability catalog refresh failed`, restore egress/proxy health, and wait for the next successful refresh. |
 | Edits to `stack/config.json` seem ignored | The engine reads `/var/lib/opencode2api/config.json` from its **named volume** and prefers it over your file. `config-init` re-seeds it on `docker compose up -d`; to force it: `docker compose down && docker volume rm stack_ofu-engine && docker compose up -d`. |
 | `rename … device or resource busy` at startup | You bind-mounted the config path directly; it must be seeded by `config-init` instead. |
 | `SSL_ERROR_RX_RECORD_TOO_LONG` in the browser | You are on `https://` and/or `localhost`. Use `http://127.0.0.1:8081`. |

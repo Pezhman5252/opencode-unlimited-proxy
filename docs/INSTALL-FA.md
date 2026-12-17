@@ -568,6 +568,15 @@ docker compose -f stack/docker-compose.bridge.yml up -d config-init opencode-eng
 > docker compose -f stack/docker-compose.bridge.yml restart opencode-engine
 > ```
 
+**پایداری و تلاش مجدد پروکسی.** هر ورودی ثابت در `proxies` برای هر درخواست فقط یک بار امتحان می‌شود (حداکثر تا `performance.max_anonymous_exits`، پیش‌فرض `8`). `retry.max_attempts` تلاش مجدد را برای لایه‌های دارای کلید و نقاط انتهایی چرخشی `#pool` اضافه می‌کند، نه برای یک پروکسی ثابت: یک پروکسی ناپایدار یعنی عدم failover و یک قطع ارتباط در مسیر تبدیل به `502 all upstream attempts failed` (در لاگ موتور: `...: EOF`) یا `504 upstream request timed out` (در لاگ: `context deadline exceeded`) می‌شود. `/healthz` مقدار `proxies.unhealthy` را نشان می‌دهد و موتور `proxy became unavailable` را لاگ می‌کند؛ پروکسی LAN روی دستگاه دیگری که به خواب می‌رود، IP عوض می‌کند یا packet loss دارد علت رایج است. دسترسی‌پذیری را از داخل کانتینر موتور تست کنید، نه فقط از هاست:
+
+```bash
+docker exec ofu-engine-bridge nc -z -w 5 <proxy-host> <proxy-port>   # Bridge
+docker exec ofu-engine nc -z -w 5 <proxy-host> <proxy-port>          # Linux پیش‌فرض
+```
+
+مقدار `0` یعنی کانتینر می‌تواند اتصال TCP به پروکسی برقرار کند؛ timeout یا `1` مشکل را به مسیر شبکه/پروکسی نسبت می‌دهد. پروکسی پایدار روی همان هاست یا شبکه Docker را ترجیح دهید؛ برای داشتن failover چند ورودی پایدار را در `proxies` بگذارید (یا در صورت قابل‌قبول بودن خروج NAT کانتینر، `direct` را هم اضافه کنید — `direct` فقط یک بلوک سهمیه IPv4 دارد و در Docker Desktop قواعد VPN/Proxifier هاست را به ارث نمی‌برد). یک پروکسی SOCKS/HTTP ساده را با `#pool` علامت نزنید؛ این نشانه فقط برای سرویس‌دهنده‌هایی است که برای هر اتصال خروجی را عوض می‌کنند.
+
 ---
 
 ## 8. سناریو D (پیشرفته): استخر خارجی WARP
@@ -893,6 +902,8 @@ curl -s http://127.0.0.1:8080/v1/chat/completions \
 | خطای `rename ... device or resource busy` در استارت | مسیر کانفیگ را مستقیم bind mount کرده‌اید؛ باید توسط `config-init` کپی شود (فایل‌های Compose پروژه همین کار را می‌کنند). |
 | `proxyconnect tcp: ... connection refused` | مربوط به حالت استخر خارجی قدیمی است: نود/پروکسی آن در دسترس نیست. `docker compose ps` و `docker logs ofu-warp-a` یا `docker logs ofu-proxy-a` را بررسی کنید. |
 | `no healthy anonymous proxies available` | در حالت استخر خارجی همه نودها Health Check را رد کرده‌اند. ثبت WARP و لاگ نودها را بررسی کنید. |
+| `502 all upstream attempts failed` (در لاگ: `...: EOF`) یا `504 upstream request timed out` / `context deadline exceeded` با پروکسی شخصی/SOCKS | مسیر پروکسی قبل از دریافت هدرهای بالادست متوقف یا قطع شده است. `/healthz` را از نظر `proxies.unhealthy`، لاگ موتور را از نظر `proxy became unavailable` یا `dial tcp <proxy>: i/o timeout`، و دسترسی TCP را از داخل کانتینر بررسی کنید (`docker exec ofu-engine-bridge nc -z -w 5 <proxy-host> <proxy-port>` یا `ofu-engine` روی Linux). یک پروکسی ثابت برای هر درخواست فقط یک تلاش دارد و از `retry.max_attempts` استفاده نمی‌کند؛ میزبان/شبکه پروکسی را درست کنید یا چند ورودی پایدار اضافه کنید. برنامه‌های هاست که از direct/VPN/Proxifier استفاده می‌کنند مسیر پروکسی کانتینر را به اشتراک نمی‌گذارند. |
+| `/healthz` وضعیت `degraded` با `model_catalog_stale` (`models.stale: true`) نشان می‌دهد ولی پروکسی‌ها سالم‌اند | به‌روزرسانی دوره‌ای کاتالوگ ناموفق بوده و فهرست کش‌شده قدیمی‌تر از `stale_after_seconds` (600) است. مدل‌های فعلی هنوز کار می‌کنند؛ لاگ موتور را از نظر `model catalog refresh failed` یا `OpenCode capability catalog refresh failed` بررسی کنید، خروجی/پروکسی را سالم کنید و منتظر به‌روزرسانی موفق بعدی بمانید. |
 | Smoke Test در Bridge در مرحله WARP `SKIP` می‌دهد | طبیعی است؛ در حالت Bridge موتور WARP را غیرفعال می‌کند و پورت محلی هم ندارد. |
 | Smoke Test در حالت WARP می‌گوید سهمیه تمام است | تا `00:00 UTC` صبر کنید یا استخر را بزرگ‌تر کنید یا IPv6 `/64` را درست کنید. |
 | OpenCode provider را نشان نمی‌دهد | مسیر فایل کانفیگ را بررسی کنید (`~/.config/opencode/opencode.jsonc`)، JSONC را از نظر کاما و آکولاد چک کنید، `baseURL` باید `/v1` داشته باشد، `package` دقیق باشد و بعد از ویرایش OpenCode را کامل ری‌استارت کنید. |
